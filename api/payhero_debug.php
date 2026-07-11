@@ -37,13 +37,17 @@ if (!$phone) {
 }
 
 $formatted = PayHero::formatPhone($phone);
+$ref       = trim($_GET['ref'] ?? '');
+$rawRef    = $ref ?: ('DEBUG-' . time());
+$safeRef   = preg_replace('/[^a-zA-Z0-9\-_]/', '-', $rawRef);
+$safeRef   = substr($safeRef ?: 'REF', 0, 64);
 
 $payload = [
     'amount'             => $amount,
     'phone_number'       => $formatted,
     'channel_id'         => $channelId,
     'provider'           => 'm-pesa',
-    'external_reference' => 'DEBUG-' . time(),
+    'external_reference' => $safeRef,
     'callback_url'       => $callbackUrl,
 ];
 
@@ -69,10 +73,12 @@ $curlErr  = curl_error($ch);
 curl_close($ch);
 
 echo json_encode([
-    'http_code'       => $httpCode,
-    'curl_error'      => $curlErr ?: null,
-    'request_payload' => $payload,
-    'raw_response'    => $raw,
-    'parsed_response' => json_decode($raw, true),
-    'our_result'      => PayHero::parseStkPushResponse($raw === false ? '' : $raw, $httpCode, $curlErr),
+    'http_code'        => $httpCode,
+    'curl_error'       => $curlErr ?: null,
+    'ref_raw'          => $rawRef,
+    'ref_sanitized'    => $safeRef,
+    'request_payload'  => $payload,
+    'raw_response'     => $raw,
+    'parsed_response'  => json_decode($raw, true),
+    'our_result'       => PayHero::parseStkPushResponse($raw === false ? '' : $raw, $httpCode, $curlErr),
 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);

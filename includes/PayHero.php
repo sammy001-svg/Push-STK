@@ -24,15 +24,22 @@ class PayHero {
     // -------------------------------------------------------
 
     public function stkPush(string $phone, float $amount, string $accountRef): array {
-        $ch = curl_init(PAYHERO_API_URL . '/payments');
-        curl_setopt_array($ch, $this->curlOptions(json_encode([
+        // PayHero rejects external_reference values containing spaces or special chars.
+        $safeRef = preg_replace('/[^a-zA-Z0-9\-_]/', '-', $accountRef);
+        $safeRef = substr($safeRef ?: 'REF', 0, 64);
+
+        $payload = [
             'amount'             => (int) ceil($amount),
             'phone_number'       => self::formatPhone($phone),
             'channel_id'         => $this->channelId,
             'provider'           => 'm-pesa',
-            'external_reference' => substr($accountRef, 0, 64),
+            'external_reference' => $safeRef,
             'callback_url'       => $this->callbackUrl,
-        ])));
+        ];
+        error_log('[PayHero Request] ' . json_encode($payload));
+
+        $ch = curl_init(PAYHERO_API_URL . '/payments');
+        curl_setopt_array($ch, $this->curlOptions(json_encode($payload)));
         $raw      = curl_exec($ch);
         $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlErr  = curl_error($ch);
