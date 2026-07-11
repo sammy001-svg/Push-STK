@@ -71,22 +71,27 @@ class PayHero {
         }
         $r = json_decode($raw, true);
         if (!is_array($r)) {
+            error_log('[PayHero] Non-JSON response: ' . substr((string)$raw, 0, 500));
             return ['success' => false, 'message' => 'Invalid JSON from PayHero.'];
         }
 
-        // Success: success=true and status=QUEUED
-        if (!empty($r['success']) && strtoupper($r['status'] ?? '') === 'QUEUED') {
+        error_log('[PayHero STK Response] ' . $raw);
+
+        // PayHero returns success:true when the STK prompt was dispatched.
+        // The status field value varies ("Queued", "queued", "QUEUED") — don't check it.
+        if (!empty($r['success'])) {
             return [
                 'success'              => true,
                 'merchant_request_id'  => $r['MerchantRequestID'] ?? $r['merchant_request_id'] ?? '',
                 'checkout_request_id'  => $r['CheckoutRequestID'] ?? $r['checkout_request_id'] ?? '',
                 'response_code'        => '0',
-                'response_description' => $r['StatusMessage'] ?? 'Request queued successfully.',
-                'customer_message'     => $r['StatusMessage'] ?? 'STK prompt sent to customer.',
+                'response_description' => $r['StatusMessage'] ?? $r['message'] ?? 'Request queued successfully.',
+                'customer_message'     => $r['StatusMessage'] ?? $r['message'] ?? 'STK prompt sent to customer.',
             ];
         }
 
         $msg = $r['message'] ?? $r['StatusMessage'] ?? $r['errorMessage'] ?? 'STK push request failed.';
+        error_log('[PayHero STK Failed] ' . $raw);
         return ['success' => false, 'message' => $msg, 'raw' => $r];
     }
 
