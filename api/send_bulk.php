@@ -212,35 +212,47 @@ foreach ($handles as $i => $item) {
         $batchSentOk++;
 
     } else {
-        $errMsg     = $result['message'] ?? 'STK push failed';
+        $errMsg   = $result['message'] ?? 'STK push failed';
+        $httpCode = $result['http_code'] ?? 0;
         if ($firstError === null) $firstError = $errMsg;
-        $retryCount = (int)$recipient['retry_count'] + 1;
 
-        if ($retryCount <= $maxRetries) {
+        // 5xx = PayHero server error (transient) — reset to pending without burning a retry.
+        // 0   = network/cURL failure — also transient.
+        // 4xx = genuine rejection — count against retry limit.
+        if ($httpCode >= 500 || $httpCode === 0) {
             Database::update('campaign_recipients', [
                 'status'        => 'pending',
-                'retry_count'   => $retryCount,
                 'error_message' => $errMsg,
             ], 'id = ?', [$recipient['id']]);
         } else {
-            Database::update('campaign_recipients', [
-                'status'        => 'failed',
-                'result_desc'   => $errMsg,
-                'completed_at'  => date('Y-m-d H:i:s'),
-            ], 'id = ?', [$recipient['id']]);
+            $retryCount = (int)$recipient['retry_count'] + 1;
 
-            Database::insert('transactions', [
-                'campaign_id'          => $campaignId,
-                'recipient_id'         => $recipient['id'],
-                'customer_id'          => $recipient['customer_id'],
-                'phone'                => $phone,
-                'amount'               => $amount,
-                'account_ref'          => $accountRef,
-                'description'          => $desc,
-                'status'               => 'failed',
-                'response_description' => $errMsg,
-            ]);
-            $batchFailedFinal++;
+            if ($retryCount <= $maxRetries) {
+                Database::update('campaign_recipients', [
+                    'status'        => 'pending',
+                    'retry_count'   => $retryCount,
+                    'error_message' => $errMsg,
+                ], 'id = ?', [$recipient['id']]);
+            } else {
+                Database::update('campaign_recipients', [
+                    'status'        => 'failed',
+                    'result_desc'   => $errMsg,
+                    'completed_at'  => date('Y-m-d H:i:s'),
+                ], 'id = ?', [$recipient['id']]);
+
+                Database::insert('transactions', [
+                    'campaign_id'          => $campaignId,
+                    'recipient_id'         => $recipient['id'],
+                    'customer_id'          => $recipient['customer_id'],
+                    'phone'                => $phone,
+                    'amount'               => $amount,
+                    'account_ref'          => $accountRef,
+                    'description'          => $desc,
+                    'status'               => 'failed',
+                    'response_description' => $errMsg,
+                ]);
+                $batchFailedFinal++;
+            }
         }
 
         $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'failed', 'error' => $errMsg];

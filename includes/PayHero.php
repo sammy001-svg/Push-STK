@@ -64,10 +64,10 @@ class PayHero {
     public static function parseStkPushResponse(?string $raw, int $httpCode = 0, string $curlError = ''): array {
         if ($curlError) {
             error_log('[PayHero] cURL error: ' . $curlError);
-            return ['success' => false, 'message' => 'Network error: ' . $curlError];
+            return ['success' => false, 'message' => 'Network error: ' . $curlError, 'http_code' => 0];
         }
         if ($raw === null || $raw === '') {
-            return ['success' => false, 'message' => 'No response from PayHero (HTTP ' . $httpCode . ').'];
+            return ['success' => false, 'message' => 'No response from PayHero (HTTP ' . $httpCode . ').', 'http_code' => $httpCode];
         }
 
         $r = json_decode($raw, true);
@@ -108,7 +108,7 @@ class PayHero {
             $msg = 'HTTP ' . $httpCode . ': ' . $msg;
         }
         error_log('[PayHero STK Failed HTTP=' . $httpCode . '] ' . $raw);
-        return ['success' => false, 'message' => $msg, 'raw' => $r];
+        return ['success' => false, 'message' => $msg, 'http_code' => $httpCode, 'raw' => $r];
     }
 
     /**
