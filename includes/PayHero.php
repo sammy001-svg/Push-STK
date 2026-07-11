@@ -83,7 +83,7 @@ class PayHero {
         if (!empty($r['success'])) {
             return [
                 'success'              => true,
-                'merchant_request_id'  => $r['MerchantRequestID'] ?? $r['merchant_request_id'] ?? '',
+                'merchant_request_id'  => $r['MerchantRequestID'] ?? $r['merchant_request_id'] ?? $r['reference'] ?? '',
                 'checkout_request_id'  => $r['CheckoutRequestID'] ?? $r['checkout_request_id'] ?? '',
                 'response_code'        => '0',
                 'response_description' => $r['StatusMessage'] ?? $r['message'] ?? 'Request queued successfully.',
@@ -104,7 +104,7 @@ class PayHero {
             ?? $r['errorMessage']
             ?? ($r['status'] ?? null)
             ?? 'STK push request failed.';
-        if ($httpCode && $httpCode !== 200) {
+        if ($httpCode && $httpCode >= 400) {
             $msg = 'HTTP ' . $httpCode . ': ' . $msg;
         }
         error_log('[PayHero STK Failed HTTP=' . $httpCode . '] ' . $raw);
