@@ -133,52 +133,27 @@ $payhero = new PayHero([
     'callback_url' => $callbackUrl,
 ]);
 
-// ── Build parallel cURL handles (one per recipient) ──────────
-$mh      = curl_multi_init();
-$handles = [];
-foreach ($batch as $i => $recipient) {
-    $accountRef = $campaign['account_ref'];
-    if (!empty($recipient['account_number'])) {
-        $accountRef = substr($recipient['account_number'], 0, 64);
-    }
-    $ch = $payhero->buildStkPushHandle(
-        $recipient['phone'],
-        (float)$recipient['amount'],
-        $accountRef
-    );
-    curl_multi_add_handle($mh, $ch);
-    $handles[$i] = [
-        'ch'         => $ch,
-        'recipient'  => $recipient,
-        'accountRef' => $accountRef,
-    ];
-}
-
-// ── Fire all STK pushes simultaneously ───────────────────────
-$active = null;
-do {
-    curl_multi_exec($mh, $active);
-    if ($active) curl_multi_select($mh);
-} while ($active > 0);
-
-// ── Process results ───────────────────────────────────────────
+// ── Send STK pushes sequentially (PayHero rate-limits parallel requests) ─
 $recent           = [];
 $firstError       = null;
-$batchSentOk      = 0; // successfully dispatched to Daraja
-$batchFailedFinal = 0; // permanently failed (exceeded max retries)
+$batchSentOk      = 0;
+$batchFailedFinal = 0;
 
-foreach ($handles as $i => $item) {
-    $raw      = curl_multi_getcontent($item['ch']);
-    $httpCode = (int)curl_getinfo($item['ch'], CURLINFO_HTTP_CODE);
-    $curlErr  = curl_error($item['ch']);
-    curl_multi_remove_handle($mh, $item['ch']);
+foreach ($batch as $recipient) {
+    $accountRef = $campaign['account_ref'] ?: '';
+    if (!empty($recipient['account_number'])) {
+        $accountRef = $recipient['account_number'];
+    }
+    if (empty($accountRef)) {
+        $accountRef = 'CR-' . $recipient['id'];
+    }
+    $accountRef = substr($accountRef, 0, 64);
 
-    $result    = PayHero::parseStkPushResponse($raw, $httpCode, $curlErr);
-    $recipient = $item['recipient'];
-    $phone     = $recipient['phone'];
-    $accountRef = $item['accountRef'];
-    $desc      = $campaign['transaction_desc'];
-    $amount    = (float)$recipient['amount'];
+    $phone  = $recipient['phone'];
+    $amount = (float)$recipient['amount'];
+    $desc   = $campaign['transaction_desc'];
+
+    $result = $payhero->stkPush($phone, $amount, $accountRef);
 
     if ($result['success']) {
         $merchantId   = $result['merchant_request_id'];
@@ -258,8 +233,6 @@ foreach ($handles as $i => $item) {
         $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'failed', 'error' => $errMsg];
     }
 }
-curl_multi_close($mh);
-
 // ── Atomic incremental counter update (no full table scan) ───
 // "sent" recipients still count as pending until their callback arrives,
 // so only permanent failures reduce pending_count at dispatch time.
