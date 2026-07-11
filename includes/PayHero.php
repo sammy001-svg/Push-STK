@@ -92,7 +92,18 @@ class PayHero {
             ];
         }
 
-        $msg = $r['message'] ?? $r['detail'] ?? $r['StatusMessage'] ?? $r['errorMessage'] ?? 'STK push request failed.';
+        // PayHero uses different error field names depending on context — check all known variants.
+        $errors = $r['non_field_errors'] ?? null;
+        $firstError = is_array($errors) ? ($errors[0] ?? null) : null;
+        $msg = $r['message']
+            ?? $r['detail']
+            ?? $firstError
+            ?? $r['error']
+            ?? $r['StatusMessage']
+            ?? $r['ResponseDescription']
+            ?? $r['errorMessage']
+            ?? ($r['status'] ?? null)    // last resort: use status value (e.g. "M-Pesa Rejected")
+            ?? 'STK push request failed.';
         if ($httpCode && $httpCode !== 200) {
             $msg = 'HTTP ' . $httpCode . ': ' . $msg;
         }
