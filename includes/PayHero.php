@@ -33,15 +33,12 @@ class PayHero {
             'external_reference' => substr($accountRef, 0, 64),
             'callback_url'       => $this->callbackUrl,
         ])));
-        $raw   = curl_exec($ch);
-        $error = curl_error($ch);
-        unset($ch);
+        $raw      = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr  = curl_error($ch);
+        curl_close($ch);
 
-        if ($error) {
-            error_log("PayHero cURL error: {$error}");
-            return ['success' => false, 'message' => 'Network error contacting PayHero.'];
-        }
-        return self::parseStkPushResponse($raw);
+        return self::parseStkPushResponse($raw === false ? null : $raw, $httpCode, $curlErr);
     }
 
     /**
@@ -65,17 +62,22 @@ class PayHero {
      * Parse the raw JSON string from a PayHero STK push response.
      * Returns the same shape as stkPush() so callers are provider-agnostic.
      */
-    public static function parseStkPushResponse(?string $raw): array {
-        if ($raw === null) {
-            return ['success' => false, 'message' => 'No response from PayHero (network error).'];
+    public static function parseStkPushResponse(?string $raw, int $httpCode = 0, string $curlError = ''): array {
+        if ($curlError) {
+            error_log('[PayHero] cURL error: ' . $curlError);
+            return ['success' => false, 'message' => 'Network error: ' . $curlError];
         }
-        $r = json_decode($raw, true);
-        if (!is_array($r)) {
-            error_log('[PayHero] Non-JSON response: ' . substr((string)$raw, 0, 500));
-            return ['success' => false, 'message' => 'Invalid JSON from PayHero.'];
+        if ($raw === null || $raw === '') {
+            return ['success' => false, 'message' => 'No response from PayHero (HTTP ' . $httpCode . ').'];
         }
 
-        error_log('[PayHero STK Response] ' . $raw);
+        $r = json_decode($raw, true);
+        if (!is_array($r)) {
+            error_log('[PayHero] Non-JSON response (HTTP ' . $httpCode . '): ' . substr((string)$raw, 0, 500));
+            return ['success' => false, 'message' => 'PayHero returned unexpected response (HTTP ' . $httpCode . ').'];
+        }
+
+        error_log('[PayHero STK Response HTTP=' . $httpCode . '] ' . $raw);
 
         // PayHero returns success:true when the STK prompt was dispatched.
         // The status field value varies ("Queued", "queued", "QUEUED") — don't check it.
@@ -90,8 +92,11 @@ class PayHero {
             ];
         }
 
-        $msg = $r['message'] ?? $r['StatusMessage'] ?? $r['errorMessage'] ?? 'STK push request failed.';
-        error_log('[PayHero STK Failed] ' . $raw);
+        $msg = $r['message'] ?? $r['detail'] ?? $r['StatusMessage'] ?? $r['errorMessage'] ?? 'STK push request failed.';
+        if ($httpCode && $httpCode !== 200) {
+            $msg = 'HTTP ' . $httpCode . ': ' . $msg;
+        }
+        error_log('[PayHero STK Failed HTTP=' . $httpCode . '] ' . $raw);
         return ['success' => false, 'message' => $msg, 'raw' => $r];
     }
 

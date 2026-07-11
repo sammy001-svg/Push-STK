@@ -169,15 +169,17 @@ $batchSentOk      = 0; // successfully dispatched to Daraja
 $batchFailedFinal = 0; // permanently failed (exceeded max retries)
 
 foreach ($handles as $i => $item) {
-    $raw       = curl_multi_getcontent($item['ch']);
-    $result    = PayHero::parseStkPushResponse($raw);
+    $raw      = curl_multi_getcontent($item['ch']);
+    $httpCode = (int)curl_getinfo($item['ch'], CURLINFO_HTTP_CODE);
+    $curlErr  = curl_error($item['ch']);
+    curl_multi_remove_handle($mh, $item['ch']);
+
+    $result    = PayHero::parseStkPushResponse($raw, $httpCode, $curlErr);
     $recipient = $item['recipient'];
     $phone     = $recipient['phone'];
     $accountRef = $item['accountRef'];
     $desc      = $campaign['transaction_desc'];
     $amount    = (float)$recipient['amount'];
-
-    curl_multi_remove_handle($mh, $item['ch']);
 
     if ($result['success']) {
         $merchantId   = $result['merchant_request_id'];
