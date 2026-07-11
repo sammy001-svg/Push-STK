@@ -144,8 +144,7 @@ foreach ($batch as $i => $recipient) {
     $ch = $payhero->buildStkPushHandle(
         $recipient['phone'],
         (float)$recipient['amount'],
-        $accountRef,
-        $campaign['transaction_desc']
+        $accountRef
     );
     curl_multi_add_handle($mh, $ch);
     $handles[$i] = [

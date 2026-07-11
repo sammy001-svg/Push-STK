@@ -23,7 +23,7 @@ class PayHero {
     // Public API
     // -------------------------------------------------------
 
-    public function stkPush(string $phone, float $amount, string $accountRef, string $description = 'Payment'): array {
+    public function stkPush(string $phone, float $amount, string $accountRef): array {
         $ch = curl_init(PAYHERO_API_URL . '/payments');
         curl_setopt_array($ch, $this->curlOptions(json_encode([
             'amount'             => (int) ceil($amount),
@@ -36,7 +36,6 @@ class PayHero {
         $raw      = curl_exec($ch);
         $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlErr  = curl_error($ch);
-        curl_close($ch);
 
         return self::parseStkPushResponse($raw === false ? null : $raw, $httpCode, $curlErr);
     }
@@ -45,7 +44,7 @@ class PayHero {
      * Pre-built cURL handle for parallel multi-curl dispatch in send_bulk.php.
      * No token needed — Basic Auth is embedded in headers.
      */
-    public function buildStkPushHandle(string $phone, float $amount, string $accountRef, string $description): \CurlHandle|false {
+    public function buildStkPushHandle(string $phone, float $amount, string $accountRef): \CurlHandle|false {
         $ch = curl_init(PAYHERO_API_URL . '/payments');
         curl_setopt_array($ch, $this->curlOptions(json_encode([
             'amount'             => (int) ceil($amount),
@@ -95,14 +94,15 @@ class PayHero {
         // PayHero uses different error field names depending on context — check all known variants.
         $errors = $r['non_field_errors'] ?? null;
         $firstError = is_array($errors) ? ($errors[0] ?? null) : null;
-        $msg = $r['message']
+        $msg = $r['error_message']          // PayHero standard error field
+            ?? $r['message']
             ?? $r['detail']
             ?? $firstError
             ?? $r['error']
             ?? $r['StatusMessage']
             ?? $r['ResponseDescription']
             ?? $r['errorMessage']
-            ?? ($r['status'] ?? null)    // last resort: use status value (e.g. "M-Pesa Rejected")
+            ?? ($r['status'] ?? null)
             ?? 'STK push request failed.';
         if ($httpCode && $httpCode !== 200) {
             $msg = 'HTTP ' . $httpCode . ': ' . $msg;

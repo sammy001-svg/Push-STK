@@ -54,8 +54,7 @@ $payhero = new PayHero();
 $result  = $payhero->stkPush(
     $recipient['phone'],
     (float)$recipient['camp_amount'],
-    $recipient['camp_account_ref'],
-    $recipient['camp_desc']
+    $recipient['camp_account_ref']
 );
 
 if ($result['success']) {
