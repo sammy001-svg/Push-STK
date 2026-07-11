@@ -147,11 +147,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $insertSelectWhere  = 'group_name = ? AND status = 1';
         $insertSelectParams = [$data['group_name']];
     } elseif ($data['recipient_type'] === 'custom' && $data['custom_phones']) {
-        require_once __DIR__ . '/../includes/Mpesa.php';
+        require_once __DIR__ . '/../includes/PayHero.php';
         $phones = preg_split('/[\s,;\n]+/', $data['custom_phones'], -1, PREG_SPLIT_NO_EMPTY);
         foreach ($phones as $phone) {
-            if (Mpesa::isValidPhone($phone)) {
-                $formatted = Mpesa::formatPhone($phone);
+            if (PayHero::isValidPhone($phone)) {
+                $formatted = PayHero::formatPhone($phone);
                 $cust = Database::fetchOne("SELECT id FROM customers WHERE phone_formatted = ? AND status = 1", [$formatted]);
                 if ($cust) {
                     $recipientIds[] = $cust['id'];

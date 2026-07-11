@@ -13,7 +13,7 @@ $ngrokUrl = rtrim(trim($_POST['ngrok_url'] ?? ''), '/');
 if ($ngrokUrl) {
     $callbackUrl = $ngrokUrl . '/pushstk/api/callback.php';
     saveSetting('ngrok_url',          $ngrokUrl,    Auth::userId());
-    saveSetting('mpesa_callback_url', $callbackUrl, Auth::userId());
+    saveSetting('payhero_callback_url', $callbackUrl, Auth::userId());
     flash('success', "Callback URL updated to: {$callbackUrl}");
 } else {
     flash('error', 'Please enter a valid ngrok URL.');

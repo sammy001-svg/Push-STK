@@ -4,7 +4,7 @@
  * Called: JS heartbeat (every 60s on any open page).
  */
 require_once __DIR__ . '/../config/database.php';
-require_once __DIR__ . '/../config/mpesa.php';
+require_once __DIR__ . '/../config/payhero.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';

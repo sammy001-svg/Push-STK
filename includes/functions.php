@@ -62,8 +62,8 @@ function formatMoney(float $amount, string $currency = 'KES'): string {
 }
 
 function formatPhone(string $phone): string {
-    require_once __DIR__ . '/Mpesa.php';
-    return Mpesa::formatPhone($phone);
+    require_once __DIR__ . '/PayHero.php';
+    return PayHero::formatPhone($phone);
 }
 
 function timeAgo(string $datetime): string {
@@ -338,7 +338,7 @@ function getChartData(): array {
 // Logging
 // -------------------------------------------------------
 
-function logActivity(int $userId, string $action, string $module = 'general', string $details = ''): void {
+function logActivity(?int $userId, string $action, string $module = 'general', string $details = ''): void {
     try {
         Database::insert('activity_logs', [
             'user_id'    => $userId ?: null,
@@ -396,11 +396,11 @@ function saveSetting(string $key, string $value, int $userId = 0): void {
 
 function validateCsvRow(array $row): array {
     $errors = [];
-    require_once __DIR__ . '/Mpesa.php';
+    require_once __DIR__ . '/PayHero.php';
 
     if (empty($row['phone'])) {
         $errors[] = 'Phone is required.';
-    } elseif (!Mpesa::isValidPhone($row['phone'])) {
+    } elseif (!PayHero::isValidPhone($row['phone'])) {
         $errors[] = 'Invalid Kenyan phone number: ' . $row['phone'];
     }
     if (empty($row['name'])) {
@@ -441,7 +441,7 @@ function parseCsv(string $filePath): array {
  * $mapping = ['name' => 0, 'phone' => 2, 'email' => 3, ...]  (CSV column indices)
  */
 function parseCsvWithMapping(string $filePath, array $mapping): array {
-    require_once __DIR__ . '/Mpesa.php';
+    require_once __DIR__ . '/PayHero.php';
     $rows      = [];
     $errors    = [];
     $errorRows = []; // structured data for failed rows → downloadable CSV

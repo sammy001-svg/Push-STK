@@ -4,11 +4,11 @@
  * Used by the "Resend" button on the campaign view page.
  */
 require_once __DIR__ . '/../config/database.php';
-require_once __DIR__ . '/../config/mpesa.php';
+require_once __DIR__ . '/../config/payhero.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/Mpesa.php';
+require_once __DIR__ . '/../includes/PayHero.php';
 
 header('Content-Type: application/json');
 Auth::start();
@@ -50,8 +50,8 @@ if ((int)$recipient['retry_count'] > $maxRetries) {
 }
 
 // Fire the STK push
-$mpesa  = new Mpesa();
-$result = $mpesa->stkPush(
+$payhero = new PayHero();
+$result  = $payhero->stkPush(
     $recipient['phone'],
     (float)$recipient['camp_amount'],
     $recipient['camp_account_ref'],

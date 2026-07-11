@@ -4,11 +4,11 @@
  * Called repeatedly by the frontend to send batches of STK pushes.
  */
 require_once __DIR__ . '/../config/database.php';
-require_once __DIR__ . '/../config/mpesa.php';
+require_once __DIR__ . '/../config/payhero.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/Mpesa.php';
+require_once __DIR__ . '/../includes/PayHero.php';
 
 // Belt-and-suspenders: ini_set() works on PHP-FPM; set_time_limit() covers mod_php.
 // .user.ini (in the project root) is the correct long-term fix for PHP-FPM hosts.
@@ -40,19 +40,17 @@ if (!in_array($campaign['status'], ['queued', 'running', 'paused', 'draft'])) {
     jsonResponse(['success' => false, 'message' => 'Campaign is not in a sendable state.']);
 }
 
-// Batch-fetch all settings in one query (avoids 4–6 individual DB queries in Mpesa constructor)
+// Batch-fetch all settings in one query
 $cfg = getSettings(
-    ['batch_size', 'mpesa_callback_url', 'mpesa_env', 'max_retries',
-     'mpesa_consumer_key', 'mpesa_consumer_secret', 'mpesa_shortcode', 'mpesa_passkey'],
+    ['batch_size', 'payhero_callback_url', 'max_retries',
+     'payhero_username', 'payhero_password', 'payhero_channel_id'],
     [
-        'batch_size'            => (string)BATCH_SIZE,
-        'mpesa_callback_url'    => MPESA_CALLBACK_URL,
-        'mpesa_env'             => MPESA_ENV,
-        'max_retries'           => (string)MAX_RETRIES,
-        'mpesa_consumer_key'    => MPESA_CONSUMER_KEY,
-        'mpesa_consumer_secret' => MPESA_CONSUMER_SECRET,
-        'mpesa_shortcode'       => MPESA_SHORTCODE,
-        'mpesa_passkey'         => MPESA_PASSKEY,
+        'batch_size'           => (string)BATCH_SIZE,
+        'payhero_callback_url' => PAYHERO_CALLBACK_URL,
+        'max_retries'          => (string)MAX_RETRIES,
+        'payhero_username'     => PAYHERO_USERNAME,
+        'payhero_password'     => PAYHERO_PASSWORD,
+        'payhero_channel_id'   => (string)PAYHERO_CHANNEL_ID,
     ]
 );
 $batchSize  = max(1, min(10, (int)$cfg['batch_size']));
@@ -118,32 +116,22 @@ if ($campaign['status'] !== 'running') {
     ], 'id = ?', [$campaignId]);
 }
 
-// Sanity-check: callback URL must be HTTPS in production
-$callbackUrl = $cfg['mpesa_callback_url'];
-$env         = $cfg['mpesa_env'];
-if ($env === 'production' && !str_starts_with($callbackUrl, 'https://')) {
+// Callback URL must be HTTPS (PayHero requires it)
+$callbackUrl = $cfg['payhero_callback_url'];
+if (!str_starts_with($callbackUrl, 'https://')) {
     jsonResponse([
         'success' => false,
-        'message' => 'Callback URL must be HTTPS in production mode. '
-                   . 'Go to Settings → M-Pesa, run ngrok and click "Auto-Detect ngrok", then save.',
+        'message' => 'Callback URL must be HTTPS. Go to Settings → PayHero and set a valid HTTPS callback URL.',
     ]);
 }
 
-// Build Mpesa instance from already-fetched credentials (no extra DB queries)
-$mpesa = new Mpesa([
-    'consumer_key'    => $cfg['mpesa_consumer_key'],
-    'consumer_secret' => $cfg['mpesa_consumer_secret'],
-    'shortcode'       => $cfg['mpesa_shortcode'],
-    'passkey'         => $cfg['mpesa_passkey'],
-    'callback_url'    => $callbackUrl,
-    'env'             => $env,
+// Build PayHero instance from already-fetched credentials
+$payhero = new PayHero([
+    'username'     => $cfg['payhero_username'],
+    'password'     => $cfg['payhero_password'],
+    'channel_id'   => (int)$cfg['payhero_channel_id'],
+    'callback_url' => $callbackUrl,
 ]);
-
-// Fetch access token once — shared across all parallel handles
-$token = $mpesa->getAccessToken();
-if (!$token) {
-    jsonResponse(['success' => false, 'message' => 'Failed to get M-Pesa access token.']);
-}
 
 // ── Build parallel cURL handles (one per recipient) ──────────
 $mh      = curl_multi_init();
@@ -151,14 +139,13 @@ $handles = [];
 foreach ($batch as $i => $recipient) {
     $accountRef = $campaign['account_ref'];
     if (!empty($recipient['account_number'])) {
-        $accountRef = substr($recipient['account_number'], 0, 12);
+        $accountRef = substr($recipient['account_number'], 0, 64);
     }
-    $ch = $mpesa->buildStkPushHandle(
+    $ch = $payhero->buildStkPushHandle(
         $recipient['phone'],
         (float)$recipient['amount'],
         $accountRef,
-        $campaign['transaction_desc'],
-        $token
+        $campaign['transaction_desc']
     );
     curl_multi_add_handle($mh, $ch);
     $handles[$i] = [
@@ -183,7 +170,7 @@ $batchFailedFinal = 0; // permanently failed (exceeded max retries)
 
 foreach ($handles as $i => $item) {
     $raw       = curl_multi_getcontent($item['ch']);
-    $result    = Mpesa::parseStkPushResponse($raw);
+    $result    = PayHero::parseStkPushResponse($raw);
     $recipient = $item['recipient'];
     $phone     = $recipient['phone'];
     $accountRef = $item['accountRef'];

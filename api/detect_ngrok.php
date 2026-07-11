@@ -53,7 +53,7 @@ if (!$url) {
 // Save to settings
 $callbackUrl = $url . '/pushstk/api/callback.php';
 saveSetting('ngrok_url',          $url,         Auth::userId());
-saveSetting('mpesa_callback_url', $callbackUrl, Auth::userId());
+saveSetting('payhero_callback_url', $callbackUrl, Auth::userId());
 
 logActivity(Auth::userId(), 'ngrok_detect', 'test', "Auto-detected ngrok URL: {$url}");
 

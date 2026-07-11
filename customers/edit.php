@@ -3,7 +3,7 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/Mpesa.php';
+require_once __DIR__ . '/../includes/PayHero.php';
 
 Auth::start();
 Auth::requireLogin();
@@ -33,14 +33,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (!$data['name'])  $errors[] = 'Full name is required.';
     if (!$data['phone']) $errors[] = 'Phone number is required.';
-    elseif (!Mpesa::isValidPhone($data['phone'])) $errors[] = 'Please enter a valid Kenyan phone number.';
+    elseif (!PayHero::isValidPhone($data['phone'])) $errors[] = 'Please enter a valid Kenyan phone number.';
 
     if ($data['email'] && !filter_var($data['email'], FILTER_VALIDATE_EMAIL)) {
         $errors[] = 'Please enter a valid email address.';
     }
 
     if (empty($errors)) {
-        $formatted = Mpesa::formatPhone($data['phone']);
+        $formatted = PayHero::formatPhone($data['phone']);
         // Check duplicate excluding self
         $existing = Database::fetchOne("SELECT id FROM customers WHERE phone_formatted = ? AND id != ?", [$formatted, $id]);
         if ($existing) {

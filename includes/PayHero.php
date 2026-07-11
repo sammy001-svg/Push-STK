@@ -1,0 +1,167 @@
+<?php
+require_once __DIR__ . '/../config/payhero.php';
+
+/**
+ * PayHero STK Push API
+ * Docs: https://documenter.getpostman.com/view/17200769/2sA2xh3sJG
+ */
+class PayHero {
+
+    private string $username;
+    private string $password;
+    private int    $channelId;
+    private string $callbackUrl;
+
+    public function __construct(array $config = []) {
+        $this->username    = $config['username']    ?? $this->getSetting('payhero_username')    ?? PAYHERO_USERNAME;
+        $this->password    = $config['password']    ?? $this->getSetting('payhero_password')    ?? PAYHERO_PASSWORD;
+        $this->channelId   = (int)($config['channel_id']  ?? $this->getSetting('payhero_channel_id')  ?? PAYHERO_CHANNEL_ID);
+        $this->callbackUrl = $config['callback_url'] ?? $this->getSetting('payhero_callback_url') ?? PAYHERO_CALLBACK_URL;
+    }
+
+    // -------------------------------------------------------
+    // Public API
+    // -------------------------------------------------------
+
+    public function stkPush(string $phone, float $amount, string $accountRef, string $description = 'Payment'): array {
+        $ch = curl_init(PAYHERO_API_URL . '/payments');
+        curl_setopt_array($ch, $this->curlOptions(json_encode([
+            'amount'             => (int) ceil($amount),
+            'phone_number'       => self::formatPhone($phone),
+            'channel_id'         => $this->channelId,
+            'provider'           => 'm-pesa',
+            'external_reference' => substr($accountRef, 0, 64),
+            'callback_url'       => $this->callbackUrl,
+        ])));
+        $raw   = curl_exec($ch);
+        $error = curl_error($ch);
+        unset($ch);
+
+        if ($error) {
+            error_log("PayHero cURL error: {$error}");
+            return ['success' => false, 'message' => 'Network error contacting PayHero.'];
+        }
+        return self::parseStkPushResponse($raw);
+    }
+
+    /**
+     * Pre-built cURL handle for parallel multi-curl dispatch in send_bulk.php.
+     * No token needed — Basic Auth is embedded in headers.
+     */
+    public function buildStkPushHandle(string $phone, float $amount, string $accountRef, string $description): \CurlHandle|false {
+        $ch = curl_init(PAYHERO_API_URL . '/payments');
+        curl_setopt_array($ch, $this->curlOptions(json_encode([
+            'amount'             => (int) ceil($amount),
+            'phone_number'       => self::formatPhone($phone),
+            'channel_id'         => $this->channelId,
+            'provider'           => 'm-pesa',
+            'external_reference' => substr($accountRef, 0, 64),
+            'callback_url'       => $this->callbackUrl,
+        ])));
+        return $ch;
+    }
+
+    /**
+     * Parse the raw JSON string from a PayHero STK push response.
+     * Returns the same shape as stkPush() so callers are provider-agnostic.
+     */
+    public static function parseStkPushResponse(?string $raw): array {
+        if ($raw === null) {
+            return ['success' => false, 'message' => 'No response from PayHero (network error).'];
+        }
+        $r = json_decode($raw, true);
+        if (!is_array($r)) {
+            return ['success' => false, 'message' => 'Invalid JSON from PayHero.'];
+        }
+
+        // Success: success=true and status=QUEUED
+        if (!empty($r['success']) && strtoupper($r['status'] ?? '') === 'QUEUED') {
+            return [
+                'success'              => true,
+                'merchant_request_id'  => $r['MerchantRequestID'] ?? $r['merchant_request_id'] ?? '',
+                'checkout_request_id'  => $r['CheckoutRequestID'] ?? $r['checkout_request_id'] ?? '',
+                'response_code'        => '0',
+                'response_description' => $r['StatusMessage'] ?? 'Request queued successfully.',
+                'customer_message'     => $r['StatusMessage'] ?? 'STK prompt sent to customer.',
+            ];
+        }
+
+        $msg = $r['message'] ?? $r['StatusMessage'] ?? $r['errorMessage'] ?? 'STK push request failed.';
+        return ['success' => false, 'message' => $msg, 'raw' => $r];
+    }
+
+    /**
+     * Verify credentials are valid by hitting a lightweight PayHero endpoint.
+     */
+    public function testConnection(): bool {
+        $ch = curl_init(PAYHERO_API_URL . '/payments?per_page=1');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['Authorization: Basic ' . $this->basicAuth(), 'Content-Type: application/json'],
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT        => 10,
+        ]);
+        $raw  = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        unset($ch);
+        // 401 = wrong credentials; anything else (200, 403, 404) means we reached the server
+        return $raw !== false && $code !== 401;
+    }
+
+    // -------------------------------------------------------
+    // Phone number normalizer (Kenya 254XXXXXXXXX)
+    // -------------------------------------------------------
+
+    public static function formatPhone(string $phone): string {
+        $phone = preg_replace('/\D/', '', $phone);
+        if (strlen($phone) === 9)                                      return '254' . $phone;
+        if (strlen($phone) === 10 && $phone[0] === '0')                return '254' . substr($phone, 1);
+        if (strlen($phone) === 12 && substr($phone, 0, 3) === '254')   return $phone;
+        if (strlen($phone) === 13 && substr($phone, 0, 4) === '+254')  return substr($phone, 1);
+        return $phone;
+    }
+
+    public static function isValidPhone(string $phone): bool {
+        $f = self::formatPhone($phone);
+        return (bool) preg_match('/^254[71][0-9]{8}$/', $f);
+    }
+
+    // -------------------------------------------------------
+    // Internal helpers
+    // -------------------------------------------------------
+
+    private function basicAuth(): string {
+        return base64_encode($this->username . ':' . $this->password);
+    }
+
+    private function curlOptions(string $body): array {
+        return [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $body,
+            CURLOPT_HTTPHEADER     => [
+                'Authorization: Basic ' . $this->basicAuth(),
+                'Content-Type: application/json',
+            ],
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT        => 15,
+        ];
+    }
+
+    private function getSetting(string $key): ?string {
+        try {
+            require_once __DIR__ . '/db.php';
+            $row = Database::fetchOne(
+                "SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1",
+                [$key]
+            );
+            return $row ? $row['setting_value'] : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+}
