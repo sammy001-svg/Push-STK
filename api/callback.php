@@ -1,16 +1,8 @@
 <?php
 /**
- * PayHero STK Push Callback Handler
- * PayHero POSTs the payment result here when the customer responds.
- * Must return HTTP 200 — PayHero retries on failure.
- *
- * Payload shape:
- *   { "status": "SUCCESS"|"FAILED"|"CANCELLED",
- *     "amount": 100, "phone_number": "254...",
- *     "checkout_request_id": "ws_CO_...",
- *     "merchant_request_id": "...",
- *     "provider_reference": "QHY7HKGFJL",   ← M-Pesa receipt
- *     "external_reference": "YOURREF" }
+ * M-Pesa STK Push Callback Handler
+ * Safaricom POSTs the payment result here when the user responds.
+ * Must return HTTP 200 with {"ResultCode":0} — Safaricom retries on failure.
  */
 
 error_reporting(E_ALL);
@@ -22,41 +14,43 @@ require_once __DIR__ . '/../includes/db.php';
 header('Content-Type: application/json');
 
 $rawInput = file_get_contents('php://input');
-error_log('[PayHero Callback] Received: ' . $rawInput);
+error_log('[M-Pesa Callback] Received: ' . $rawInput);
 
 function ack(): void {
     http_response_code(200);
-    echo json_encode(['status' => 'ok']);
+    echo json_encode(['ResultCode' => 0, 'ResultDesc' => 'Accept service request successfully.']);
     exit;
 }
 
-$data = json_decode($rawInput, true);
-if (empty($data) || json_last_error() !== JSON_ERROR_NONE) {
-    error_log('[PayHero Callback] Invalid JSON');
+$callbackData = json_decode($rawInput, true);
+if (empty($callbackData) || json_last_error() !== JSON_ERROR_NONE) {
+    error_log('[M-Pesa Callback] Invalid JSON');
     ack();
 }
 
 try {
-    $checkoutReqId    = $data['checkout_request_id'] ?? null;
-    $merchantReqId    = $data['merchant_request_id'] ?? null;
-    $rawStatus        = strtoupper($data['status']   ?? '');
-    $providerRef      = $data['provider_reference']  ?? null; // M-Pesa receipt number
-    $amount           = $data['amount']               ?? null;
+    $body          = $callbackData['Body']['stkCallback'] ?? [];
+    $checkoutReqId = $body['CheckoutRequestID'] ?? null;
+    $resultCode    = (int)($body['ResultCode']  ?? -1);
+    $resultDesc    = $body['ResultDesc']         ?? '';
 
     if (!$checkoutReqId) ack();
 
-    // Map PayHero status → internal status
-    $status = match ($rawStatus) {
-        'SUCCESS'   => 'success',
-        'CANCELLED' => 'cancelled',
-        default     => 'failed',
-    };
+    // Extract metadata (only present on success, ResultCode=0)
+    $meta = [];
+    foreach ($body['CallbackMetadata']['Item'] ?? [] as $item) {
+        $meta[$item['Name']] = $item['Value'] ?? null;
+    }
 
-    // Numeric result code for backward compat with existing DB columns
-    $resultCode = match ($rawStatus) {
-        'SUCCESS'   => 0,
-        'CANCELLED' => 1032,
-        default     => 1,
+    $mpesaReceipt = $meta['MpesaReceiptNumber'] ?? null;
+    $transDate    = isset($meta['TransactionDate']) ? (string)$meta['TransactionDate'] : null;
+
+    // Map ResultCode → status
+    // 0=success, 1032=user cancelled, all others (incl. 1037 unreachable) → failed so they can be retried
+    $status = match (true) {
+        $resultCode === 0    => 'success',
+        $resultCode === 1032 => 'cancelled',
+        default              => 'failed',
     };
 
     // ── Update transactions ───────────────────────────────────
@@ -65,14 +59,15 @@ try {
            SET result_code        = ?,
                result_description = ?,
                mpesa_receipt      = COALESCE(?, mpesa_receipt),
+               transaction_date   = COALESCE(?, transaction_date),
                status             = ?,
                raw_callback       = ?,
                completed_at       = NOW()
          WHERE checkout_request_id = ?
            AND status IN ('initiated','pending')
     ", [
-        $resultCode, $rawStatus,
-        $providerRef,
+        $resultCode, $resultDesc,
+        $mpesaReceipt, $transDate,
         $status, $rawInput,
         $checkoutReqId,
     ]);
@@ -88,8 +83,8 @@ try {
          WHERE checkout_request_id = ?
            AND status IN ('sent','processing')
     ", [
-        $status, $resultCode, $rawStatus,
-        $providerRef,
+        $status, $resultCode, $resultDesc,
+        $mpesaReceipt,
         $checkoutReqId,
     ]);
 
@@ -99,6 +94,7 @@ try {
         [$checkoutReqId]
     );
 
+    // Fallback: look up via transactions table
     if (!$recipient) {
         $tx = Database::fetchOne(
             "SELECT campaign_id FROM transactions WHERE checkout_request_id = ? LIMIT 1",
@@ -110,6 +106,7 @@ try {
     if ($recipient && $recipient['campaign_id']) {
         $cid = (int)$recipient['campaign_id'];
 
+        // Atomic incremental update — avoids a full table scan on every callback
         if ($status === 'success') {
             Database::query(
                 "UPDATE campaigns SET success_count = success_count + 1, pending_count = GREATEST(pending_count - 1, 0) WHERE id = ?",
@@ -127,7 +124,7 @@ try {
             );
         }
 
-        // Auto-complete campaign when nothing left in-flight
+        // Auto-complete if nothing left in-flight
         $campaign = Database::fetchOne("SELECT status, pending_count FROM campaigns WHERE id = ?", [$cid]);
         if ($campaign && (int)$campaign['pending_count'] === 0
                       && in_array($campaign['status'], ['running', 'paused'])) {
@@ -138,10 +135,10 @@ try {
         }
     }
 
-    error_log("[PayHero Callback] Processed: checkout={$checkoutReqId} status={$status} receipt={$providerRef}");
+    error_log("[M-Pesa Callback] Processed: checkout={$checkoutReqId} status={$status} receipt={$mpesaReceipt}");
 
 } catch (Throwable $e) {
-    error_log('[PayHero Callback Error] ' . $e->getMessage() . ' ' . $e->getTraceAsString());
+    error_log('[M-Pesa Callback Error] ' . $e->getMessage() . ' ' . $e->getTraceAsString());
 }
 
 ack();

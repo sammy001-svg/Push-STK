@@ -4,11 +4,11 @@
  * Called repeatedly by the frontend to send batches of STK pushes.
  */
 require_once __DIR__ . '/../config/database.php';
-require_once __DIR__ . '/../config/payhero.php';
+require_once __DIR__ . '/../config/mpesa.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/PayHero.php';
+require_once __DIR__ . '/../includes/Mpesa.php';
 
 // Belt-and-suspenders: ini_set() works on PHP-FPM; set_time_limit() covers mod_php.
 // .user.ini (in the project root) is the correct long-term fix for PHP-FPM hosts.
@@ -40,17 +40,19 @@ if (!in_array($campaign['status'], ['queued', 'running', 'paused', 'draft'])) {
     jsonResponse(['success' => false, 'message' => 'Campaign is not in a sendable state.']);
 }
 
-// Batch-fetch all settings in one query
+// Batch-fetch all settings in one query (avoids 4–6 individual DB queries in Mpesa constructor)
 $cfg = getSettings(
-    ['batch_size', 'payhero_callback_url', 'max_retries',
-     'payhero_username', 'payhero_password', 'payhero_channel_id'],
+    ['batch_size', 'mpesa_callback_url', 'mpesa_env', 'max_retries',
+     'mpesa_consumer_key', 'mpesa_consumer_secret', 'mpesa_shortcode', 'mpesa_passkey'],
     [
-        'batch_size'           => (string)BATCH_SIZE,
-        'payhero_callback_url' => PAYHERO_CALLBACK_URL,
-        'max_retries'          => (string)MAX_RETRIES,
-        'payhero_username'     => PAYHERO_USERNAME,
-        'payhero_password'     => PAYHERO_PASSWORD,
-        'payhero_channel_id'   => (string)PAYHERO_CHANNEL_ID,
+        'batch_size'            => (string)BATCH_SIZE,
+        'mpesa_callback_url'    => MPESA_CALLBACK_URL,
+        'mpesa_env'             => MPESA_ENV,
+        'max_retries'           => (string)MAX_RETRIES,
+        'mpesa_consumer_key'    => MPESA_CONSUMER_KEY,
+        'mpesa_consumer_secret' => MPESA_CONSUMER_SECRET,
+        'mpesa_shortcode'       => MPESA_SHORTCODE,
+        'mpesa_passkey'         => MPESA_PASSKEY,
     ]
 );
 $batchSize  = max(1, min(10, (int)$cfg['batch_size']));
@@ -116,44 +118,79 @@ if ($campaign['status'] !== 'running') {
     ], 'id = ?', [$campaignId]);
 }
 
-// Callback URL must be HTTPS (PayHero requires it)
-$callbackUrl = $cfg['payhero_callback_url'];
-if (!str_starts_with($callbackUrl, 'https://')) {
+// Sanity-check: callback URL must be HTTPS in production
+$callbackUrl = $cfg['mpesa_callback_url'];
+$env         = $cfg['mpesa_env'];
+if ($env === 'production' && !str_starts_with($callbackUrl, 'https://')) {
     jsonResponse([
         'success' => false,
-        'message' => 'Callback URL must be HTTPS. Go to Settings → PayHero and set a valid HTTPS callback URL.',
+        'message' => 'Callback URL must be HTTPS in production mode. '
+                   . 'Go to Settings → M-Pesa, run ngrok and click "Auto-Detect ngrok", then save.',
     ]);
 }
 
-// Build PayHero instance from already-fetched credentials
-$payhero = new PayHero([
-    'username'     => $cfg['payhero_username'],
-    'password'     => $cfg['payhero_password'],
-    'channel_id'   => (int)$cfg['payhero_channel_id'],
-    'callback_url' => $callbackUrl,
+// Build Mpesa instance from already-fetched credentials (no extra DB queries)
+$mpesa = new Mpesa([
+    'consumer_key'    => $cfg['mpesa_consumer_key'],
+    'consumer_secret' => $cfg['mpesa_consumer_secret'],
+    'shortcode'       => $cfg['mpesa_shortcode'],
+    'passkey'         => $cfg['mpesa_passkey'],
+    'callback_url'    => $callbackUrl,
+    'env'             => $env,
 ]);
 
-// ── Send STK pushes sequentially (PayHero rate-limits parallel requests) ─
+// Fetch access token once — shared across all parallel handles
+$token = $mpesa->getAccessToken();
+if (!$token) {
+    jsonResponse(['success' => false, 'message' => 'Failed to get M-Pesa access token.']);
+}
+
+// ── Build parallel cURL handles (one per recipient) ──────────
+$mh      = curl_multi_init();
+$handles = [];
+foreach ($batch as $i => $recipient) {
+    $accountRef = $campaign['account_ref'];
+    if (!empty($recipient['account_number'])) {
+        $accountRef = substr($recipient['account_number'], 0, 12);
+    }
+    $ch = $mpesa->buildStkPushHandle(
+        $recipient['phone'],
+        (float)$recipient['amount'],
+        $accountRef,
+        $campaign['transaction_desc'],
+        $token
+    );
+    curl_multi_add_handle($mh, $ch);
+    $handles[$i] = [
+        'ch'         => $ch,
+        'recipient'  => $recipient,
+        'accountRef' => $accountRef,
+    ];
+}
+
+// ── Fire all STK pushes simultaneously ───────────────────────
+$active = null;
+do {
+    curl_multi_exec($mh, $active);
+    if ($active) curl_multi_select($mh);
+} while ($active > 0);
+
+// ── Process results ───────────────────────────────────────────
 $recent           = [];
 $firstError       = null;
-$batchSentOk      = 0;
-$batchFailedFinal = 0;
+$batchSentOk      = 0; // successfully dispatched to Daraja
+$batchFailedFinal = 0; // permanently failed (exceeded max retries)
 
-foreach ($batch as $recipient) {
-    $accountRef = $campaign['account_ref'] ?: '';
-    if (!empty($recipient['account_number'])) {
-        $accountRef = $recipient['account_number'];
-    }
-    if (empty($accountRef)) {
-        $accountRef = 'CR-' . $recipient['id'];
-    }
-    $accountRef = substr($accountRef, 0, 64);
+foreach ($handles as $i => $item) {
+    $raw       = curl_multi_getcontent($item['ch']);
+    $result    = Mpesa::parseStkPushResponse($raw);
+    $recipient = $item['recipient'];
+    $phone     = $recipient['phone'];
+    $accountRef = $item['accountRef'];
+    $desc      = $campaign['transaction_desc'];
+    $amount    = (float)$recipient['amount'];
 
-    $phone  = $recipient['phone'];
-    $amount = (float)$recipient['amount'];
-    $desc   = $campaign['transaction_desc'];
-
-    $result = $payhero->stkPush($phone, $amount, $accountRef);
+    curl_multi_remove_handle($mh, $item['ch']);
 
     if ($result['success']) {
         $merchantId   = $result['merchant_request_id'];
@@ -187,52 +224,42 @@ foreach ($batch as $recipient) {
         $batchSentOk++;
 
     } else {
-        $errMsg   = $result['message'] ?? 'STK push failed';
-        $httpCode = $result['http_code'] ?? 0;
+        $errMsg     = $result['message'] ?? 'STK push failed';
         if ($firstError === null) $firstError = $errMsg;
+        $retryCount = (int)$recipient['retry_count'] + 1;
 
-        // 5xx = PayHero server error (transient) — reset to pending without burning a retry.
-        // 0   = network/cURL failure — also transient.
-        // 4xx = genuine rejection — count against retry limit.
-        if ($httpCode >= 500 || $httpCode === 0) {
+        if ($retryCount <= $maxRetries) {
             Database::update('campaign_recipients', [
                 'status'        => 'pending',
+                'retry_count'   => $retryCount,
                 'error_message' => $errMsg,
             ], 'id = ?', [$recipient['id']]);
         } else {
-            $retryCount = (int)$recipient['retry_count'] + 1;
+            Database::update('campaign_recipients', [
+                'status'        => 'failed',
+                'result_desc'   => $errMsg,
+                'completed_at'  => date('Y-m-d H:i:s'),
+            ], 'id = ?', [$recipient['id']]);
 
-            if ($retryCount <= $maxRetries) {
-                Database::update('campaign_recipients', [
-                    'status'        => 'pending',
-                    'retry_count'   => $retryCount,
-                    'error_message' => $errMsg,
-                ], 'id = ?', [$recipient['id']]);
-            } else {
-                Database::update('campaign_recipients', [
-                    'status'        => 'failed',
-                    'result_desc'   => $errMsg,
-                    'completed_at'  => date('Y-m-d H:i:s'),
-                ], 'id = ?', [$recipient['id']]);
-
-                Database::insert('transactions', [
-                    'campaign_id'          => $campaignId,
-                    'recipient_id'         => $recipient['id'],
-                    'customer_id'          => $recipient['customer_id'],
-                    'phone'                => $phone,
-                    'amount'               => $amount,
-                    'account_ref'          => $accountRef,
-                    'description'          => $desc,
-                    'status'               => 'failed',
-                    'response_description' => $errMsg,
-                ]);
-                $batchFailedFinal++;
-            }
+            Database::insert('transactions', [
+                'campaign_id'          => $campaignId,
+                'recipient_id'         => $recipient['id'],
+                'customer_id'          => $recipient['customer_id'],
+                'phone'                => $phone,
+                'amount'               => $amount,
+                'account_ref'          => $accountRef,
+                'description'          => $desc,
+                'status'               => 'failed',
+                'response_description' => $errMsg,
+            ]);
+            $batchFailedFinal++;
         }
 
         $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'failed', 'error' => $errMsg];
     }
 }
+curl_multi_close($mh);
+
 // ── Atomic incremental counter update (no full table scan) ───
 // "sent" recipients still count as pending until their callback arrives,
 // so only permanent failures reduce pending_count at dispatch time.

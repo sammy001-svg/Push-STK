@@ -9,7 +9,7 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/PayHero.php';
+require_once __DIR__ . '/../includes/Mpesa.php';
 
 header('Content-Type: application/json');
 @ini_set('max_execution_time', '120');
@@ -93,8 +93,8 @@ while (($row = fgetcsv($handle)) !== false) {
 
     if ($phoneColIdx !== null) {
         $phone = $trimmed[$phoneColIdx] ?? '';
-        if ($phone && PayHero::isValidPhone($phone)) {
-            $allPhones[] = PayHero::formatPhone($phone);
+        if ($phone && Mpesa::isValidPhone($phone)) {
+            $allPhones[] = Mpesa::formatPhone($phone);
         } else {
             $invalidRows++;
         }
@@ -131,10 +131,10 @@ foreach ($sampleRows as $row) {
 
     if ($phoneColIdx !== null) {
         $phone = $row[$phoneColIdx] ?? '';
-        if (!$phone || !PayHero::isValidPhone($phone)) {
+        if (!$phone || !Mpesa::isValidPhone($phone)) {
             $status = 'invalid';
             $hint   = $phone ? 'Bad phone: ' . $phone : 'Missing phone';
-        } elseif (isset($duplicateSet[PayHero::formatPhone($phone)])) {
+        } elseif (isset($duplicateSet[Mpesa::formatPhone($phone)])) {
             $status = 'duplicate';
             $hint   = 'Already in system';
         } else {

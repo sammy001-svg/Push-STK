@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/database.php';
-require_once __DIR__ . '/../config/payhero.php';
+require_once __DIR__ . '/../config/mpesa.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
@@ -16,13 +16,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifyCsrf();
     $section = $_POST['section'] ?? '';
 
-    if ($section === 'payhero') {
-        $keys = ['payhero_username','payhero_password','payhero_channel_id','payhero_callback_url'];
+    if ($section === 'mpesa') {
+        $keys = ['mpesa_env','mpesa_consumer_key','mpesa_consumer_secret','mpesa_shortcode','mpesa_passkey','mpesa_callback_url'];
         foreach ($keys as $key) {
             saveSetting($key, trim($_POST[$key] ?? ''), Auth::userId());
         }
-        logActivity(Auth::userId(), 'settings_update', 'settings', 'Updated PayHero settings');
-        $success = 'PayHero API settings saved.';
+        logActivity(Auth::userId(), 'settings_update', 'settings', 'Updated M-Pesa settings');
+        $success = 'M-Pesa API settings saved.';
     }
 
     if ($section === 'general') {
@@ -68,19 +68,13 @@ $rows = Database::fetchAll("SELECT setting_key, setting_value FROM settings");
 foreach ($rows as $r) $settings[$r['setting_key']] = $r['setting_value'];
 $s = fn($k, $d='') => $settings[$k] ?? $d;
 
-// Test PayHero connection
+// Test M-Pesa connection
 $connectionStatus = null;
-if ($_GET['test_payhero'] ?? false) {
-    require_once __DIR__ . '/../includes/PayHero.php';
-    $rows = Database::fetchAll("SELECT setting_key, setting_value FROM settings");
-    $s2   = [];
-    foreach ($rows as $r) $s2[$r['setting_key']] = $r['setting_value'];
-    $ph = new PayHero([
-        'username'   => $s2['payhero_username']   ?? PAYHERO_USERNAME,
-        'password'   => $s2['payhero_password']   ?? PAYHERO_PASSWORD,
-        'channel_id' => (int)($s2['payhero_channel_id'] ?? PAYHERO_CHANNEL_ID),
-    ]);
-    $connectionStatus = $ph->testConnection() ? 'success' : 'failed';
+if ($_GET['test_mpesa'] ?? false) {
+    require_once __DIR__ . '/../includes/Mpesa.php';
+    $mpesa = new Mpesa();
+    $token = $mpesa->getAccessToken();
+    $connectionStatus = $token ? 'success' : 'failed';
 }
 
 $pageTitle    = 'Settings';
@@ -90,7 +84,7 @@ require __DIR__ . '/../templates/header.php';
 
 <div class="page-header">
   <h1><i class="fas fa-cog" style="color:var(--secondary);margin-right:8px"></i>Settings</h1>
-  <p>Configure the application and PayHero API credentials</p>
+  <p>Configure the application and M-Pesa API credentials</p>
 </div>
 
 <?php if ($success): ?>
@@ -107,12 +101,12 @@ require __DIR__ . '/../templates/header.php';
 
 <div class="grid-2" style="grid-template-columns:1fr 1fr;align-items:start">
 
-  <!-- PayHero API Settings -->
+  <!-- M-Pesa API Settings -->
   <div>
     <div class="card mb-3">
       <div class="card-header">
-        <div class="card-title"><i class="fas fa-mobile-alt"></i> PayHero API Configuration</div>
-        <a href="?test_payhero=1" class="btn btn-outline-primary btn-sm" id="test-btn" onclick="this.textContent='Testing…'">
+        <div class="card-title"><i class="fas fa-mobile-alt"></i> M-Pesa API Configuration</div>
+        <a href="?test_mpesa=1" class="btn btn-outline-primary btn-sm" id="test-btn" onclick="this.textContent='Testing…'">
           <i class="fas fa-plug"></i> Test Connection
         </a>
       </div>
@@ -121,44 +115,56 @@ require __DIR__ . '/../templates/header.php';
         <?php if ($connectionStatus !== null): ?>
           <div class="alert alert-<?= $connectionStatus === 'success' ? 'success' : 'danger' ?> mb-3">
             <i class="fas fa-<?= $connectionStatus === 'success' ? 'check-circle' : 'times-circle' ?>"></i>
-            <?= $connectionStatus === 'success' ? 'PayHero API connected successfully!' : 'Connection failed. Check your credentials.' ?>
+            <?= $connectionStatus === 'success' ? 'M-Pesa API connected successfully!' : 'Connection failed. Check your credentials.' ?>
           </div>
         <?php endif; ?>
 
         <form method="POST">
           <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>"/>
-          <input type="hidden" name="section"    value="payhero"/>
+          <input type="hidden" name="section"    value="mpesa"/>
 
           <div class="form-group">
-            <label class="form-label">API Username</label>
-            <input type="text" name="payhero_username" class="form-control"
-                   placeholder="Your PayHero API Username"
-                   value="<?= e($s('payhero_username')) ?>"/>
-            <div class="form-hint">Found at app.payhero.co.ke → Settings → API</div>
+            <label class="form-label">Environment</label>
+            <select name="mpesa_env" class="form-select">
+              <option value="sandbox"    <?= $s('mpesa_env') === 'sandbox'    ? 'selected' : '' ?>>Sandbox (Testing)</option>
+              <option value="production" <?= $s('mpesa_env') === 'production' ? 'selected' : '' ?>>Production (Live)</option>
+            </select>
+            <div class="form-hint">Use Sandbox for testing, Production for live transactions</div>
           </div>
 
           <div class="form-group">
-            <label class="form-label">API Password</label>
-            <input type="password" name="payhero_password" class="form-control"
-                   placeholder="Your PayHero API Password"
-                   value="<?= e($s('payhero_password')) ?>"
+            <label class="form-label">Consumer Key</label>
+            <input type="text" name="mpesa_consumer_key" class="form-control"
+                   placeholder="Your Daraja Consumer Key" value="<?= e($s('mpesa_consumer_key')) ?>"/>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Consumer Secret</label>
+            <input type="password" name="mpesa_consumer_secret" class="form-control"
+                   placeholder="Your Daraja Consumer Secret" value="<?= e($s('mpesa_consumer_secret')) ?>"
                    autocomplete="new-password"/>
           </div>
 
-          <div class="form-group">
-            <label class="form-label">Channel ID</label>
-            <input type="number" name="payhero_channel_id" class="form-control"
-                   placeholder="e.g. 123"
-                   value="<?= e($s('payhero_channel_id', (string)PAYHERO_CHANNEL_ID)) ?>"/>
-            <div class="form-hint">STK Push channel ID from your PayHero dashboard</div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label">Business Short Code</label>
+              <input type="text" name="mpesa_shortcode" class="form-control"
+                     placeholder="e.g. 174379" value="<?= e($s('mpesa_shortcode', '174379')) ?>"/>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Lipa Na M-Pesa Passkey</label>
+              <input type="password" name="mpesa_passkey" class="form-control"
+                     placeholder="Your Online Passkey" value="<?= e($s('mpesa_passkey')) ?>"
+                     autocomplete="new-password"/>
+            </div>
           </div>
 
           <div class="form-group">
             <label class="form-label">Callback URL</label>
             <div style="display:flex;gap:8px;align-items:center">
-              <input type="url" name="payhero_callback_url" id="callback_url_input" class="form-control"
+              <input type="url" name="mpesa_callback_url" id="callback_url_input" class="form-control"
                      placeholder="https://yourdomain.com/api/callback.php"
-                     value="<?= e($s('payhero_callback_url', APP_URL . '/api/callback.php')) ?>"/>
+                     value="<?= e($s('mpesa_callback_url', APP_URL . '/api/callback.php')) ?>"/>
               <button type="button" class="btn btn-light btn-sm" style="white-space:nowrap"
                       onclick="detectNgrok()" id="ngrok-detect-btn">
                 <i class="fas fa-search"></i> Auto-Detect ngrok
@@ -171,7 +177,7 @@ require __DIR__ . '/../templates/header.php';
           </div>
 
           <button type="submit" class="btn btn-secondary">
-            <i class="fas fa-save"></i> Save PayHero Settings
+            <i class="fas fa-save"></i> Save M-Pesa Settings
           </button>
         </form>
       </div>
@@ -293,7 +299,7 @@ require __DIR__ . '/../templates/header.php';
             ['App Version',   APP_VERSION],
             ['PHP Version',   PHP_VERSION],
             ['Database',      DB_NAME],
-            ['Provider',      'PayHero'],
+            ['Environment',   ucfirst($s('mpesa_env', MPESA_ENV))],
             ['Server Time',   date('d M Y H:i:s')],
             ['Timezone',      TIMEZONE],
           ] as [$key, $val]): ?>
@@ -324,7 +330,7 @@ async function detectNgrok() {
 
     if (res.success) {
       document.getElementById('callback_url_input').value = res.callback_url;
-      hint.innerHTML = '<span style="color:#059669"><i class="fas fa-check-circle"></i> ngrok detected: <strong>' + res.callback_url + '</strong> — click Save PayHero Settings to apply.</span>';
+      hint.innerHTML = '<span style="color:#059669"><i class="fas fa-check-circle"></i> ngrok detected: <strong>' + res.callback_url + '</strong> — click Save M-Pesa Settings to apply.</span>';
     } else {
       hint.innerHTML = '<span style="color:#DC2626"><i class="fas fa-times-circle"></i> ' + (res.message || 'ngrok not found.') + ' Make sure ngrok is running (<code>C:\\ngrok\\ngrok.exe http 80</code>).</span>';
     }

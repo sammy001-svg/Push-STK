@@ -3,7 +3,7 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_once __DIR__ . '/../includes/PayHero.php';
+require_once __DIR__ . '/../includes/Mpesa.php';
 
 Auth::start();
 Auth::requireLogin();
@@ -126,7 +126,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['step'] ?? '') === 'confirm
                                 continue;
                             }
 
-                            $formatted = PayHero::formatPhone($row['phone']);
+                            $formatted = Mpesa::formatPhone($row['phone']);
                             $grp       = $groupOverride ?: ($row['group'] ?? null);
 
                             if (isset($existingMap[$formatted])) {
