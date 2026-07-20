@@ -55,7 +55,7 @@ $cfg = getSettings(
         'mpesa_passkey'         => MPESA_PASSKEY,
     ]
 );
-$batchSize  = max(1, min(10, (int)$cfg['batch_size']));
+$batchSize  = max(1, min(50, (int)$cfg['batch_size']));
 $maxRetries = (int)$cfg['max_retries'];
 
 // Fetch next batch of pending recipients
@@ -146,7 +146,11 @@ if (!$token) {
 }
 
 // ── Build parallel cURL handles (one per recipient) ──────────
-$mh      = curl_multi_init();
+$mh = curl_multi_init();
+// Share connections via HTTP/2 multiplexing — one TLS handshake instead of one per push
+if (defined('CURLPIPE_MULTIPLEX')) {
+    curl_multi_setopt($mh, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+}
 $handles = [];
 foreach ($batch as $i => $recipient) {
     $accountRef = $campaign['account_ref'];
@@ -180,98 +184,106 @@ $recent           = [];
 $firstError       = null;
 $batchSentOk      = 0; // successfully dispatched to Daraja
 $batchFailedFinal = 0; // permanently failed (exceeded max retries)
+$txRows           = []; // buffered rows for one multi-row INSERT into transactions
+$now              = date('Y-m-d H:i:s');
+$desc             = $campaign['transaction_desc'];
 
-foreach ($handles as $i => $item) {
-    $raw       = curl_multi_getcontent($item['ch']);
-    $result    = Mpesa::parseStkPushResponse($raw);
-    $recipient = $item['recipient'];
-    $phone     = $recipient['phone'];
-    $accountRef = $item['accountRef'];
-    $desc      = $campaign['transaction_desc'];
-    $amount    = (float)$recipient['amount'];
+Database::beginTransaction();
+try {
+    foreach ($handles as $i => $item) {
+        $raw        = curl_multi_getcontent($item['ch']);
+        $result     = Mpesa::parseStkPushResponse($raw);
+        $recipient  = $item['recipient'];
+        $phone      = $recipient['phone'];
+        $accountRef = $item['accountRef'];
+        $amount     = (float)$recipient['amount'];
 
-    curl_multi_remove_handle($mh, $item['ch']);
+        curl_multi_remove_handle($mh, $item['ch']);
 
-    if ($result['success']) {
-        $merchantId   = $result['merchant_request_id'];
-        $checkoutId   = $result['checkout_request_id'];
-        $responseCode = $result['response_code'] ?? '0';
+        if ($result['success']) {
+            $merchantId = $result['merchant_request_id'];
+            $checkoutId = $result['checkout_request_id'];
 
-        Database::update('campaign_recipients', [
-            'status'              => 'sent',
-            'merchant_request_id' => $merchantId,
-            'checkout_request_id' => $checkoutId,
-            'sent_at'             => date('Y-m-d H:i:s'),
-        ], 'id = ?', [$recipient['id']]);
-
-        Database::insert('transactions', [
-            'campaign_id'          => $campaignId,
-            'recipient_id'         => $recipient['id'],
-            'customer_id'          => $recipient['customer_id'],
-            'phone'                => $phone,
-            'amount'               => $amount,
-            'account_ref'          => $accountRef,
-            'description'          => $desc,
-            'merchant_request_id'  => $merchantId,
-            'checkout_request_id'  => $checkoutId,
-            'response_code'        => $responseCode,
-            'response_description' => $result['response_description'] ?? '',
-            'customer_message'     => $result['customer_message'] ?? '',
-            'status'               => 'pending',
-        ]);
-
-        $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'sent'];
-        $batchSentOk++;
-
-    } else {
-        $errMsg     = $result['message'] ?? 'STK push failed';
-        if ($firstError === null) $firstError = $errMsg;
-        $retryCount = (int)$recipient['retry_count'] + 1;
-
-        if ($retryCount <= $maxRetries) {
             Database::update('campaign_recipients', [
-                'status'        => 'pending',
-                'retry_count'   => $retryCount,
-                'error_message' => $errMsg,
+                'status'              => 'sent',
+                'merchant_request_id' => $merchantId,
+                'checkout_request_id' => $checkoutId,
+                'sent_at'             => $now,
             ], 'id = ?', [$recipient['id']]);
+
+            $txRows[] = [
+                $campaignId, $recipient['id'], $recipient['customer_id'], $phone, $amount,
+                $accountRef, $desc, $merchantId, $checkoutId,
+                $result['response_code'] ?? '0',
+                $result['response_description'] ?? '',
+                $result['customer_message'] ?? '',
+                'pending',
+            ];
+
+            $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'sent'];
+            $batchSentOk++;
+
         } else {
-            Database::update('campaign_recipients', [
-                'status'        => 'failed',
-                'result_desc'   => $errMsg,
-                'completed_at'  => date('Y-m-d H:i:s'),
-            ], 'id = ?', [$recipient['id']]);
+            $errMsg     = $result['message'] ?? 'STK push failed';
+            if ($firstError === null) $firstError = $errMsg;
+            $retryCount = (int)$recipient['retry_count'] + 1;
 
-            Database::insert('transactions', [
-                'campaign_id'          => $campaignId,
-                'recipient_id'         => $recipient['id'],
-                'customer_id'          => $recipient['customer_id'],
-                'phone'                => $phone,
-                'amount'               => $amount,
-                'account_ref'          => $accountRef,
-                'description'          => $desc,
-                'status'               => 'failed',
-                'response_description' => $errMsg,
-            ]);
-            $batchFailedFinal++;
+            if ($retryCount <= $maxRetries) {
+                Database::update('campaign_recipients', [
+                    'status'        => 'pending',
+                    'retry_count'   => $retryCount,
+                    'error_message' => $errMsg,
+                ], 'id = ?', [$recipient['id']]);
+            } else {
+                Database::update('campaign_recipients', [
+                    'status'        => 'failed',
+                    'result_desc'   => $errMsg,
+                    'completed_at'  => $now,
+                ], 'id = ?', [$recipient['id']]);
+
+                $txRows[] = [
+                    $campaignId, $recipient['id'], $recipient['customer_id'], $phone, $amount,
+                    $accountRef, $desc, null, null, null, $errMsg, null, 'failed',
+                ];
+                $batchFailedFinal++;
+            }
+
+            $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'failed', 'error' => $errMsg];
         }
-
-        $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'failed', 'error' => $errMsg];
     }
+
+    // One multi-row INSERT for the whole batch instead of one query per recipient
+    if ($txRows) {
+        $rowSql = '(' . implode(',', array_fill(0, 13, '?')) . ')';
+        Database::query("
+            INSERT INTO transactions
+                (campaign_id, recipient_id, customer_id, phone, amount,
+                 account_ref, description, merchant_request_id, checkout_request_id,
+                 response_code, response_description, customer_message, status)
+            VALUES " . implode(',', array_fill(0, count($txRows), $rowSql)),
+            array_merge(...$txRows)
+        );
+    }
+
+    // ── Atomic incremental counter update (no full table scan) ───
+    // "sent" recipients still count as pending until their callback arrives,
+    // so only permanent failures reduce pending_count at dispatch time.
+    if ($batchSentOk > 0 || $batchFailedFinal > 0) {
+        Database::query("
+            UPDATE campaigns SET
+                sent_count    = sent_count + ?,
+                failed_count  = failed_count + ?,
+                pending_count = GREATEST(pending_count - ?, 0)
+            WHERE id = ?
+        ", [$batchSentOk, $batchFailedFinal, $batchFailedFinal, $campaignId]);
+    }
+
+    Database::commit();
+} catch (Throwable $e) {
+    Database::rollback();
+    throw $e;
 }
 curl_multi_close($mh);
-
-// ── Atomic incremental counter update (no full table scan) ───
-// "sent" recipients still count as pending until their callback arrives,
-// so only permanent failures reduce pending_count at dispatch time.
-if ($batchSentOk > 0 || $batchFailedFinal > 0) {
-    Database::query("
-        UPDATE campaigns SET
-            sent_count    = sent_count + ?,
-            failed_count  = failed_count + ?,
-            pending_count = GREATEST(pending_count - ?, 0)
-        WHERE id = ?
-    ", [$batchSentOk, $batchFailedFinal, $batchFailedFinal, $campaignId]);
-}
 
 // Re-read campaign row (single PK lookup, not a table scan)
 $campaign = Database::fetchOne("SELECT * FROM campaigns WHERE id = ?", [$campaignId]);

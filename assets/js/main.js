@@ -16,7 +16,12 @@ const Toast = {
 
   show(message, type = 'info', title = null, duration = 4000) {
     this.init();
-    const icons = { success: '✅', error: '❌', warning: '⚠️', info: 'ℹ️' };
+    const icons = {
+      success: '<i class="fas fa-check-circle" style="color:#00A651"></i>',
+      error:   '<i class="fas fa-times-circle" style="color:#DC2626"></i>',
+      warning: '<i class="fas fa-exclamation-triangle" style="color:#F59E0B"></i>',
+      info:    '<i class="fas fa-info-circle" style="color:#0EA5E9"></i>',
+    };
     const toast  = document.createElement('div');
     toast.className = `toast ${type}`;
     toast.innerHTML = `

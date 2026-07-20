@@ -23,8 +23,8 @@ define('MPESA_CALLBACK_URL', APP_URL . '/api/callback.php');
 define('MPESA_TIMEOUT_URL',  APP_URL . '/api/timeout.php');
 
 // Bulk processing settings
-define('BATCH_SIZE',   5);    // STK pushes per batch
-define('BATCH_DELAY',  1200); // ms between batches (client-side polling)
+define('BATCH_SIZE',   20);   // STK pushes per batch (sent in parallel, max 50)
+define('BATCH_DELAY',  250);  // ms pause between batches (client-side)
 define('MAX_RETRIES',  2);    // Retry failed pushes
 define('STK_TIMEOUT',  180);  // Seconds to wait for callback before marking as failed
 

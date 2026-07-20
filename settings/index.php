@@ -34,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($section === 'processing') {
-        $batchSize = max(1, min(10, (int)($_POST['batch_size'] ?? 5)));
+        $batchSize = max(1, min(50, (int)($_POST['batch_size'] ?? 20)));
         $maxRetries = max(0, min(5, (int)($_POST['max_retries'] ?? 2)));
         $stkTimeout = max(30, min(120, (int)($_POST['stk_timeout'] ?? 55)));
         saveSetting('batch_size',  (string)$batchSize,  Auth::userId());
@@ -194,10 +194,10 @@ require __DIR__ . '/../templates/header.php';
           <input type="hidden" name="section"    value="processing"/>
 
           <div class="form-group">
-            <label class="form-label">Batch Size (1–10)</label>
-            <input type="number" name="batch_size" class="form-control" min="1" max="10"
-                   value="<?= e($s('batch_size', '5')) ?>"/>
-            <div class="form-hint">Number of STK pushes sent per batch. Lower values are safer (default: 5)</div>
+            <label class="form-label">Batch Size (1–50)</label>
+            <input type="number" name="batch_size" class="form-control" min="1" max="50"
+                   value="<?= e($s('batch_size', '20')) ?>"/>
+            <div class="form-hint">STK pushes dispatched in parallel per batch. Higher is faster; lower if your shortcode gets rate-limited (default: 20)</div>
           </div>
 
           <div class="form-group">

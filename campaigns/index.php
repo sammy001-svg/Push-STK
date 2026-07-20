@@ -164,10 +164,10 @@ require __DIR__ . '/../templates/header.php';
               <div style="font-size:11px;color:var(--text-muted)"><?= number_format($c['sent_count']) ?> sent</div>
             </td>
             <td style="min-width:150px">
-              <div style="display:flex;gap:6px;margin-bottom:4px;font-size:12px;color:var(--text-muted)">
-                <span style="color:var(--success)">✔ <?= $c['success_count'] ?></span>
-                <span style="color:var(--danger)">✘ <?= $c['failed_count'] ?></span>
-                <span>⏳ <?= $c['pending_count'] ?></span>
+              <div style="display:flex;gap:10px;margin-bottom:4px;font-size:12px;color:var(--text-muted)">
+                <span title="Successful"><span class="legend-dot" style="background:var(--success)"></span><?= number_format($c['success_count']) ?></span>
+                <span title="Failed"><span class="legend-dot" style="background:var(--danger)"></span><?= number_format($c['failed_count']) ?></span>
+                <span title="Pending"><span class="legend-dot" style="background:#FBBF24"></span><?= number_format($c['pending_count']) ?></span>
               </div>
               <div class="progress progress-sm">
                 <div class="progress-bar bg-success" style="width:<?= $succPct ?>%"></div>

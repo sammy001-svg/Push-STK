@@ -198,15 +198,15 @@ require __DIR__ . '/../templates/header.php';
     </div>
     <div class="campaign-stat-item">
       <div class="value" id="stat-success"><?= number_format($campaign['success_count']) ?></div>
-      <div class="label">✅ Successful</div>
+      <div class="label"><span class="legend-dot" style="background:var(--secondary-light)"></span>Successful</div>
     </div>
     <div class="campaign-stat-item">
       <div class="value" id="stat-failed"><?= number_format($campaign['failed_count']) ?></div>
-      <div class="label">❌ Failed</div>
+      <div class="label"><span class="legend-dot" style="background:#F87171"></span>Failed</div>
     </div>
     <div class="campaign-stat-item">
       <div class="value" id="stat-pending"><?= number_format($campaign['pending_count']) ?></div>
-      <div class="label">⏳ Pending</div>
+      <div class="label"><span class="legend-dot" style="background:#FBBF24"></span>Pending</div>
     </div>
   </div>
 </div>
@@ -237,9 +237,9 @@ require __DIR__ . '/../templates/header.php';
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:-8px;margin-bottom:16px;font-size:12px">
         <div style="display:flex;gap:14px;color:var(--text-muted)">
-          <span><span style="color:var(--success)">▬</span> Confirmed</span>
-          <span><span style="color:var(--danger)">▬</span> Failed</span>
-          <span><span style="color:var(--primary);opacity:.6">▬</span> Awaiting</span>
+          <span><span class="legend-dot" style="background:var(--success)"></span>Confirmed</span>
+          <span><span class="legend-dot" style="background:var(--danger)"></span>Failed</span>
+          <span><span class="legend-dot" style="background:var(--primary);opacity:.5"></span>Awaiting</span>
         </div>
         <span id="progress-pct" style="font-size:14px;font-weight:800;color:var(--primary)"><?= $pct ?>%</span>
       </div>
@@ -524,7 +524,7 @@ $_sortHref = fn($col) => '?' . http_build_query(array_filter(
 
     <!-- Header -->
     <div id="lp-header" style="background:linear-gradient(135deg,#0D2B55 0%,#1a4080 100%);color:#fff;padding:20px 24px;display:flex;align-items:center;gap:14px">
-      <div id="lp-icon" style="font-size:32px;line-height:1;flex-shrink:0">🚀</div>
+      <div id="lp-icon" style="width:44px;height:44px;border-radius:12px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;font-size:19px;line-height:1;flex-shrink:0"><i class="fas fa-paper-plane"></i></div>
       <div style="flex:1;min-width:0">
         <div id="lp-title" style="font-size:16px;font-weight:800;color:#fff">Sending STK Pushes…</div>
         <div style="font-size:12px;opacity:.65;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><?= e($campaign['name']) ?></div>
@@ -547,6 +547,7 @@ $_sortHref = fn($col) => '?' . http_build_query(array_filter(
         <div style="background:#E5E7EB;border-radius:20px;height:18px;overflow:hidden">
           <div id="lp-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#00A651,#059669);border-radius:20px;transition:width .5s ease;display:flex;align-items:center;justify-content:center;font-size:10px;color:#fff;font-weight:700"></div>
         </div>
+        <div id="lp-rate" style="margin-top:7px;font-size:12px;color:var(--text-muted);text-align:right;min-height:16px"></div>
       </div>
 
       <!-- Stats -->
@@ -599,7 +600,7 @@ $_sortHref = fn($col) => '?' . http_build_query(array_filter(
 <?php ob_start(); ?>
 <script>
 const campaignId  = <?= $id ?>;
-const batchDelay  = <?= BATCH_SIZE * 250 + 700 ?>;
+const batchDelay  = <?= BATCH_DELAY ?>;
 const initStatus  = '<?= $campaign['status'] ?>';
 
 BulkSender.init(campaignId, batchDelay);
@@ -721,17 +722,21 @@ document.head.appendChild(style);
 
 // ── Launch Progress Modal ─────────────────────────────────────
 
+let _lpRate = null; // {t0, sent0} — baseline for live rate/ETA
+
 function openLaunchModal() {
   const modal = document.getElementById('launch-progress-modal');
   if (!modal) return;
   // Reset to initial state
+  _lpRate = null;
   _lpSet('lp-bar',      el => { el.style.width = '0%'; el.textContent = ''; });
   _lpText('lp-pct',     '0%');
+  _lpText('lp-rate',    '');
   _lpText('lp-s-sent',  '0');
   _lpText('lp-s-failed','0');
   _lpText('lp-s-pending', document.getElementById('stat-pending')?.textContent || '?');
   _lpText('lp-title',   'Sending STK Pushes…');
-  _lpSet('lp-icon',     el => el.textContent = '🚀');
+  _lpSet('lp-icon',     el => el.innerHTML = '<i class="fas fa-paper-plane"></i>');
   _lpSet('lp-close-btn',el => el.style.display = 'none');
   _lpSet('lp-done-banner', el => el.style.display = 'none');
   _lpSet('lp-label',    el => el.innerHTML = '<span class="spinner spinner-sm"></span>&nbsp;Sending STK pushes…');
@@ -758,6 +763,21 @@ function updateLaunchModal(data) {
   _lpText('lp-s-failed', failed.toLocaleString());
   _lpText('lp-s-pending',pending.toLocaleString());
 
+  // Live send rate + ETA
+  if (_lpRate === null) {
+    _lpRate = { t0: Date.now(), sent0: sentCount };
+  } else if (sentCount > _lpRate.sent0) {
+    const elapsed = (Date.now() - _lpRate.t0) / 1000;
+    const perSec  = (sentCount - _lpRate.sent0) / Math.max(elapsed, 1);
+    if (perSec > 0 && pending > 0) {
+      const etaSec = Math.round(pending / perSec);
+      const eta    = etaSec >= 60 ? Math.floor(etaSec / 60) + 'm ' + (etaSec % 60) + 's' : etaSec + 's';
+      _lpText('lp-rate', Math.round(perSec * 60).toLocaleString() + ' pushes/min · ~' + eta + ' remaining');
+    } else if (pending === 0) {
+      _lpText('lp-rate', '');
+    }
+  }
+
   if (!data.recent || !data.recent.length) return;
   const emptyEl = document.getElementById('lp-feed-empty');
   if (emptyEl) emptyEl.remove();
@@ -765,7 +785,9 @@ function updateLaunchModal(data) {
   if (!feed) return;
   data.recent.forEach(tx => {
     const color  = tx.status === 'success' ? '#059669' : tx.status === 'failed' ? '#DC2626' : '#D97706';
-    const icon   = tx.status === 'success' ? '✅' : tx.status === 'failed' ? '❌' : '📤';
+    const icon   = tx.status === 'success' ? '<i class="fas fa-check-circle"></i>'
+                 : tx.status === 'failed'  ? '<i class="fas fa-times-circle"></i>'
+                 : '<i class="fas fa-paper-plane"></i>';
     const item   = document.createElement('div');
     item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid #F3F4F6';
     item.innerHTML = `
@@ -790,14 +812,15 @@ function completeLaunchModal(data) {
   const failed     = data.failed_count || 0;
   const allFailed  = dispatched === 0;
 
-  _lpText('lp-title', allFailed ? 'Campaign Finished with Errors' : 'STK Pushes Dispatched!');
-  _lpSet('lp-icon',      el => el.textContent = allFailed ? '❌' : '✅');
+  _lpText('lp-title', allFailed ? 'Campaign Finished with Errors' : 'STK Pushes Dispatched');
+  _lpSet('lp-icon',      el => el.innerHTML = allFailed ? '<i class="fas fa-times"></i>' : '<i class="fas fa-check"></i>');
   _lpSet('lp-close-btn', el => el.style.display = 'block');
   _lpSet('lp-live-dot',  el => { el.style.animation = 'none'; el.style.background = '#9CA3AF'; });
+  _lpText('lp-rate', '');
   _lpSet('lp-label', el => {
     el.innerHTML = allFailed
-      ? '<span style="color:#DC2626">❌ All pushes failed</span>'
-      : `<span style="color:#059669">✅ ${dispatched} of ${total} dispatched — awaiting confirmations</span>`;
+      ? '<span style="color:#DC2626"><i class="fas fa-times-circle"></i> All pushes failed</span>'
+      : `<span style="color:#059669"><i class="fas fa-check-circle"></i> ${dispatched} of ${total} dispatched — awaiting confirmations</span>`;
   });
 
   const banner = document.getElementById('lp-done-banner');
@@ -808,9 +831,9 @@ function completeLaunchModal(data) {
   } else {
     banner.style.cssText = 'display:block;margin-top:16px;padding:16px;border-radius:10px;background:#F0FDF4;border:1px solid #BBF7D0;text-align:center';
     banner.innerHTML = `
-      <div style="font-size:15px;font-weight:700;color:#065F46;margin-bottom:6px">🎉 ${dispatched} STK push${dispatched!==1?'es':''} dispatched</div>
+      <div style="font-size:15px;font-weight:700;color:#065F46;margin-bottom:6px"><i class="fas fa-check-circle"></i> ${dispatched} STK push${dispatched!==1?'es':''} dispatched</div>
       <div style="font-size:13px;color:#047857;margin-bottom:${failed>0?12:0}px">Safaricom is processing each payment. Confirmations update automatically in the table below.</div>
-      ${failed>0?`<div style="font-size:12px;color:#B45309;background:#FFFBEB;padding:8px 12px;border-radius:8px;display:inline-block">⚠️ ${failed} push${failed!==1?'es':''} failed — use Recovery Centre to retry</div>`:''}`;
+      ${failed>0?`<div style="font-size:12px;color:#B45309;background:#FFFBEB;padding:8px 12px;border-radius:8px;display:inline-block"><i class="fas fa-exclamation-triangle"></i> ${failed} push${failed!==1?'es':''} failed — use Recovery Centre to retry</div>`:''}`;
   }
 }
 
