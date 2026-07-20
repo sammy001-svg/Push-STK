@@ -184,6 +184,7 @@ $recent           = [];
 $firstError       = null;
 $batchSentOk      = 0; // successfully dispatched to Daraja
 $batchFailedFinal = 0; // permanently failed (exceeded max retries)
+$batchTransient   = 0; // temporary failures (rate limit / gateway) — re-queued for free
 $txRows           = []; // buffered rows for one multi-row INSERT into transactions
 $now              = date('Y-m-d H:i:s');
 $desc             = $campaign['transaction_desc'];
@@ -192,7 +193,9 @@ Database::beginTransaction();
 try {
     foreach ($handles as $i => $item) {
         $raw        = curl_multi_getcontent($item['ch']);
-        $result     = Mpesa::parseStkPushResponse($raw);
+        $httpCode   = (int) curl_getinfo($item['ch'], CURLINFO_RESPONSE_CODE);
+        $curlErr    = curl_error($item['ch']);
+        $result     = Mpesa::parseStkPushResponse($raw, $httpCode, $curlErr);
         $recipient  = $item['recipient'];
         $phone      = $recipient['phone'];
         $accountRef = $item['accountRef'];
@@ -224,8 +227,21 @@ try {
             $batchSentOk++;
 
         } else {
-            $errMsg     = $result['message'] ?? 'STK push failed';
+            $errMsg = $result['message'] ?? 'STK push failed';
             if ($firstError === null) $firstError = $errMsg;
+
+            // Temporary failure (rate limit / gateway error) — re-queue without
+            // burning a retry; the client backs off and picks it up again.
+            if (!empty($result['transient'])) {
+                Database::update('campaign_recipients', [
+                    'status'        => 'pending',
+                    'error_message' => $errMsg,
+                ], 'id = ?', [$recipient['id']]);
+                $batchTransient++;
+                $recent[] = ['phone' => $phone, 'name' => $recipient['customer_name'] ?? '', 'amount' => $amount, 'status' => 'failed', 'error' => $errMsg];
+                continue;
+            }
+
             $retryCount = (int)$recipient['retry_count'] + 1;
 
             if ($retryCount <= $maxRetries) {
@@ -285,6 +301,11 @@ try {
 }
 curl_multi_close($mh);
 
+// If Daraja rejected our token, drop the cache so the next batch authenticates fresh
+if ($firstError !== null && stripos($firstError, 'access token') !== false) {
+    $mpesa->clearTokenCache();
+}
+
 // Re-read campaign row (single PK lookup, not a table scan)
 $campaign = Database::fetchOne("SELECT * FROM campaigns WHERE id = ?", [$campaignId]);
 $isDone   = (int)$campaign['pending_count'] === 0;
@@ -296,7 +317,9 @@ foreach ($recent as $r) {
     }
 }
 
-jsonResponse(buildStatusResponse($campaign, $isDone, $recent, $batchErrors, $firstError));
+$resp = buildStatusResponse($campaign, $isDone, $recent, $batchErrors, $firstError);
+$resp['throttled'] = $batchTransient > 0; // client slows down when M-Pesa is rate-limiting
+jsonResponse($resp);
 
 // ─── Helper ──────────────────────────────────────────────────
 function buildStatusResponse(array $c, bool $done, array $recent, array $errors = [], ?string $firstError = null): array {

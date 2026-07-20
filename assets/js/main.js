@@ -177,7 +177,8 @@ const BulkSender = {
       this.updateProgress(res);
 
       // Surface the first Daraja rejection so the user knows what went wrong
-      if (res.first_error && !this._shownFirstError) {
+      // (skip throttling errors — those are handled by the backoff below)
+      if (res.first_error && !res.throttled && !this._shownFirstError) {
         this._shownFirstError = true;
         Toast.show(res.first_error, 'error', 'M-Pesa Rejected', 8000);
       }
@@ -197,8 +198,30 @@ const BulkSender = {
         return;
       }
 
-      // Schedule next batch
-      this.timer = setTimeout(() => this.sendBatch(), this.batchDelay);
+      // M-Pesa rate-limiting: back off, and pause entirely if it persists
+      if (res.throttled) {
+        this._throttleStreak = (this._throttleStreak || 0) + 1;
+        if (!this._throttleNotified) {
+          this._throttleNotified = true;
+          Toast.warning('M-Pesa is rate-limiting requests — slowing down and retrying automatically.', 'Slowing Down');
+        }
+        if (this._throttleStreak >= 8) {
+          this._throttleStreak = 0;
+          Toast.show(
+            (res.first_error || 'M-Pesa keeps rejecting requests.') +
+            ' Campaign paused — lower the Batch Size in Settings or try again in a few minutes.',
+            'error', 'Paused', 0
+          );
+          this.pause();
+          return;
+        }
+      } else {
+        this._throttleStreak = 0;
+      }
+
+      // Schedule next batch (longer gap while M-Pesa is throttling us)
+      const delay = res.throttled ? Math.max(this.batchDelay * 4, 3000) : this.batchDelay;
+      this.timer = setTimeout(() => this.sendBatch(), delay);
     } catch (err) {
       console.error('Batch send error:', err);
       Toast.error('Network error while sending batch. Retrying…', 'Error');

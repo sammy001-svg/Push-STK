@@ -85,11 +85,8 @@ if (!str_starts_with($callbackUrl, 'https://')) {
 // Only test if credentials are present (skip if already blocked above)
 if (!empty($key) && !empty($secret)) {
     try {
-        // Delete cached token so we get a fresh test
-        $cacheFile = sys_get_temp_dir() . '/mpesa_token_' . md5($key) . '.cache';
-        if (file_exists($cacheFile)) @unlink($cacheFile);
-
         $mpesa = new Mpesa();
+        $mpesa->clearTokenCache(); // force a fresh credential test
         $token = $mpesa->getAccessToken();
         if (!$token) {
             $issues[] = [
