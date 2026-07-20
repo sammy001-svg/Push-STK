@@ -70,6 +70,10 @@ $retryCounts = Database::fetchOne("
 ", [$id]);
 $retryableCount = (int)$retryCounts['failed'] + (int)$retryCounts['timeout'] + (int)$retryCounts['cancelled'];
 
+// Background worker heartbeat — set by api/cron.php when triggered by a real cron/CLI run
+$cronLastRun     = getSetting('cron_last_run', '');
+$bgSendingActive = $cronLastRun && (time() - strtotime($cronLastRun) < 180);
+
 $pageTitle    = e($campaign['name']);
 $pageSubtitle = 'Campaigns &rsaquo; View';
 
@@ -209,6 +213,19 @@ require __DIR__ . '/../templates/header.php';
       <div class="label"><span class="legend-dot" style="background:#FBBF24"></span>Pending</div>
     </div>
   </div>
+
+  <?php if ($campaign['status'] !== 'completed'): ?>
+    <div style="margin-top:14px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:<?= $bgSendingActive ? 'rgba(255,255,255,.85)' : '#FDE68A' ?>">
+      <i class="fas <?= $bgSendingActive ? 'fa-cloud-upload-alt' : 'fa-exclamation-triangle' ?>"></i>
+      <?php if ($bgSendingActive): ?>
+        Background sending is active — this campaign keeps running on the server even if you close this page.
+      <?php else: ?>
+        Background sending is off — keep this page open while sending, or
+        <a href="<?= APP_URL ?>/settings/index.php" style="color:#FDE68A;text-decoration:underline">set up the cron job in Settings</a>
+        so campaigns continue unattended.
+      <?php endif; ?>
+    </div>
+  <?php endif; ?>
 </div>
 
 <!-- ─── Progress Bar + Live Feed ─────────────────────────── -->

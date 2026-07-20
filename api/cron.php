@@ -1,22 +1,48 @@
 <?php
 /**
- * Scheduled Campaign Launcher + Stale Transaction Cleanup
- * Called: JS heartbeat (every 60s on any open page).
+ * Background Worker: Scheduled Campaign Launcher + Campaign Dispatcher + Cleanup
+ *
+ * Triggered by any of:
+ *   1. Server cron job (recommended — campaigns keep sending with no browser open):
+ *      * * * * * curl -s "https://yourdomain.com/api/cron.php?key=CRON_KEY" >/dev/null 2>&1
+ *      (CRON_KEY is shown in Settings → Background Processing)
+ *   2. CLI: php api/cron.php
+ *   3. JS heartbeat (every 60s on any open, logged-in page).
  */
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/mpesa.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/BulkDispatcher.php';
+
+@ini_set('max_execution_time', '120');
+@ini_set('memory_limit', '256M');
+set_time_limit(120);
 
 header('Content-Type: application/json');
 
-// Only process when a logged-in user's page heartbeat triggers this.
-// Unauthenticated requests (bots, scanners) get an empty response.
-Auth::start();
-if (!Auth::isLoggedIn()) {
-    echo json_encode(['launched' => [], 'checked_at' => date('Y-m-d H:i:s')]);
-    exit;
+// ── Authorization: CLI, secret key, or logged-in session ─────
+$isCli     = php_sapi_name() === 'cli';
+$cronKey   = getSetting('cron_key', '');
+$viaKey    = !$isCli && $cronKey !== '' && hash_equals($cronKey, (string)($_GET['key'] ?? ''));
+$viaSession = false;
+
+if (!$isCli && !$viaKey) {
+    Auth::start();
+    $viaSession = Auth::isLoggedIn();
+    if (!$viaSession) {
+        // Unauthenticated requests (bots, scanners) get an empty response.
+        echo json_encode(['launched' => [], 'checked_at' => date('Y-m-d H:i:s')]);
+        exit;
+    }
+    session_write_close(); // don't block the user's other requests while we work
+}
+
+// Record the background heartbeat — the UI uses this to show whether campaigns
+// keep sending with the browser closed. Only true cron/CLI runs count.
+if ($isCli || $viaKey) {
+    saveSetting('cron_last_run', date('Y-m-d H:i:s'));
 }
 
 // ── 1. Launch due scheduled campaigns ───────────────────────
@@ -122,9 +148,59 @@ if ($stale) {
     $timedOut = count($staleIds);
 }
 
+// ── 4. Advance running campaigns (server-side background sending) ──
+// Dispatch batches for queued/running campaigns until the time budget runs out.
+// BulkDispatcher's per-campaign lock makes this safe alongside an open browser.
+$dispatched = [];
+$budget     = 45; // seconds of wall time for dispatching
+$startedAt  = time();
+
+$active = Database::fetchAll("
+    SELECT id FROM campaigns
+    WHERE status IN ('queued', 'running') AND pending_count > 0
+    ORDER BY started_at ASC, id ASC
+    LIMIT 10
+");
+
+foreach ($active as $c) {
+    $cid             = (int)$c['id'];
+    $transientStreak = 0;
+
+    while (time() - $startedAt < $budget) {
+        try {
+            $res = BulkDispatcher::dispatchBatch($cid);
+        } catch (Throwable $e) {
+            error_log("[Cron Dispatch Error] campaign={$cid} " . $e->getMessage());
+            break;
+        }
+
+        if (!empty($res['locked'])) break;   // a browser session is driving this campaign
+        if (empty($res['success'])) {        // config error (bad callback URL, token) — skip for now
+            error_log("[Cron Dispatch] campaign={$cid} halted: " . ($res['message'] ?? 'unknown'));
+            break;
+        }
+
+        $dispatched[$cid] = ($dispatched[$cid] ?? 0) + (int)($res['batch_sent'] ?? 0);
+        if (!empty($res['done'])) break;
+
+        // Back off while M-Pesa rate-limits; give up on this campaign after 3
+        // all-transient batches in a row (the next cron run will try again).
+        if (!empty($res['throttled']) && (int)($res['batch_sent'] ?? 0) === 0) {
+            if (++$transientStreak >= 3) break;
+            sleep(3);
+        } else {
+            $transientStreak = 0;
+            usleep(250000); // match the browser's batch pacing
+        }
+    }
+
+    if (time() - $startedAt >= $budget) break;
+}
+
 echo json_encode([
     'launched'             => $launched,
     'recovered_processing' => $recoveredProcessing,
     'timed_out'            => $timedOut,
+    'dispatched'           => $dispatched,
     'checked_at'           => date('Y-m-d H:i:s'),
 ]);

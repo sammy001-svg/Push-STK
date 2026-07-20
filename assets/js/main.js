@@ -198,6 +198,13 @@ const BulkSender = {
         return;
       }
 
+      // The server-side background worker is dispatching this campaign right
+      // now — just poll for progress instead of competing with it.
+      if (res.locked) {
+        this.timer = setTimeout(() => this.sendBatch(), 2500);
+        return;
+      }
+
       // M-Pesa rate-limiting: back off, and pause entirely if it persists
       if (res.throttled) {
         this._throttleStreak = (this._throttleStreak || 0) + 1;

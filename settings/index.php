@@ -68,6 +68,16 @@ $rows = Database::fetchAll("SELECT setting_key, setting_value FROM settings");
 foreach ($rows as $r) $settings[$r['setting_key']] = $r['setting_value'];
 $s = fn($k, $d='') => $settings[$k] ?? $d;
 
+// Background-processing (cron) key + status
+$cronKey = $s('cron_key');
+if ($cronKey === '') {
+    $cronKey = bin2hex(random_bytes(16));
+    saveSetting('cron_key', $cronKey, Auth::userId());
+}
+$cronLastRun = $s('cron_last_run');
+$cronActive  = $cronLastRun && (time() - strtotime($cronLastRun) < 180);
+$cronUrl     = APP_URL . '/api/cron.php?key=' . $cronKey;
+
 // Test M-Pesa connection
 $connectionStatus = null;
 if ($_GET['test_mpesa'] ?? false) {
@@ -218,6 +228,43 @@ require __DIR__ . '/../templates/header.php';
             <i class="fas fa-save"></i> Save Processing Settings
           </button>
         </form>
+      </div>
+    </div>
+
+    <!-- Background Processing (Cron) -->
+    <div class="card" style="margin-top:24px">
+      <div class="card-header">
+        <div class="card-title"><i class="fas fa-sync-alt"></i> Background Processing</div>
+        <?php if ($cronActive): ?>
+          <span class="badge badge-success">● Active</span>
+        <?php else: ?>
+          <span class="badge badge-warning">Not detected</span>
+        <?php endif; ?>
+      </div>
+      <div class="card-body">
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
+          With a server cron job, running campaigns keep sending even after everyone closes
+          their browser. In cPanel → Cron Jobs, add this command to run <strong>every minute</strong>:
+        </p>
+        <div class="form-group" style="margin-bottom:0">
+          <label class="form-label">Cron command</label>
+          <div style="display:flex;gap:8px">
+            <input type="text" readonly class="form-control" id="cron-cmd" onclick="this.select()"
+                   style="font-family:monospace;font-size:12px"
+                   value='curl -s "<?= e($cronUrl) ?>" >/dev/null 2>&1'/>
+            <button type="button" class="btn btn-light btn-sm" style="white-space:nowrap"
+                    onclick="navigator.clipboard.writeText(document.getElementById('cron-cmd').value);Toast.success('Copied to clipboard');">
+              <i class="fas fa-copy"></i> Copy
+            </button>
+          </div>
+          <div class="form-hint">
+            <?php if ($cronActive): ?>
+              Last background run: <?= e($cronLastRun) ?> — campaigns continue unattended.
+            <?php else: ?>
+              No background run detected yet. Until the cron job is set up, campaigns only send while a page of this app is open.
+            <?php endif; ?>
+          </div>
+        </div>
       </div>
     </div>
   </div>
