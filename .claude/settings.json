@@ -25,7 +25,9 @@
       "Bash(git -C \"/c/Push STK/Push-STK\" log --oneline -20)",
       "Bash(git -C \"/c/Push STK/Push-STK\" ls-files)",
       "Bash(git -C \"/c/Push STK/Push-STK\" diff --stat 1258ce9..HEAD)",
-      "Bash(echo \"emoji scan exit: $?\")"
+      "Bash(echo \"emoji scan exit: $?\")",
+      "WebSearch",
+      "Bash(php -l api/callback.php)"
     ],
     "additionalDirectories": [
       "C:\\xampp\\apache\\conf"

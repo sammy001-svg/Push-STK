@@ -46,12 +46,19 @@ try {
     $transDate    = isset($meta['TransactionDate']) ? (string)$meta['TransactionDate'] : null;
 
     // Map ResultCode → status
-    // 0=success, 1032=user cancelled, all others (incl. 1037 unreachable) → failed so they can be retried
+    // 0=success, 1032=user cancelled, all others (incl. 1037 unreachable) → failed so they can be retried.
+    // A genuine payment ALWAYS carries an MpesaReceiptNumber — Safaricom sometimes sends
+    // ResultCode 0 with an error ResultDesc (e.g. "Error, the user has a bad debt contract.")
+    // and no receipt, so ResultCode alone cannot be trusted.
     $status = match (true) {
-        $resultCode === 0    => 'success',
-        $resultCode === 1032 => 'cancelled',
-        default              => 'failed',
+        $resultCode === 0 && $mpesaReceipt !== null && $mpesaReceipt !== '' => 'success',
+        $resultCode === 1032                                                => 'cancelled',
+        default                                                             => 'failed',
     };
+
+    if ($resultCode === 0 && $status === 'failed') {
+        error_log("[M-Pesa Callback] ResultCode 0 without receipt treated as FAILED: checkout={$checkoutReqId} desc={$resultDesc}");
+    }
 
     // ── Update transactions ───────────────────────────────────
     Database::query("
