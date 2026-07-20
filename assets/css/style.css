@@ -53,7 +53,8 @@ a:hover { color: var(--secondary-dark); }
 /* ─── Sidebar ───────────────────────────────────────────── */
 .sidebar {
   width: var(--sidebar-width);
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
   background: var(--primary-dark);
   display: flex;
   flex-direction: column;
@@ -97,7 +98,7 @@ a:hover { color: var(--secondary-dark); }
   text-transform: uppercase;
 }
 
-.sidebar-nav { flex: 1; overflow-y: auto; padding: 12px 0; }
+.sidebar-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 0; }
 
 .nav-section-title {
   color: rgba(255,255,255,0.35);
