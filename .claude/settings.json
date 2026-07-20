@@ -21,7 +21,10 @@
       "Read(//c/Users/Elitebook 820G3/AppData/Local/**)",
       "PowerShell(php -r \"echo password_hash\\('Admin@2025', PASSWORD_BCRYPT, ['cost' => 12]\\);\")",
       "PowerShell(git config --global user.name)",
-      "PowerShell(git config --global user.email)"
+      "PowerShell(git config --global user.email)",
+      "Bash(git -C \"/c/Push STK/Push-STK\" log --oneline -20)",
+      "Bash(git -C \"/c/Push STK/Push-STK\" ls-files)",
+      "Bash(git -C \"/c/Push STK/Push-STK\" diff --stat 1258ce9..HEAD)"
     ],
     "additionalDirectories": [
       "C:\\xampp\\apache\\conf"
