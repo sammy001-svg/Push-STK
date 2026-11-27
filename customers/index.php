@@ -19,34 +19,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
     redirect(APP_URL . '/customers/index.php');
 }
 
-// Search / filter
-$search    = trim($_GET['q']     ?? '');
-$group     = trim($_GET['group'] ?? '');
-$status    = $_GET['status']     ?? '1';
+// Search / filter — scalar casts keep an array in the query string
+// (?q[]=x) from turning trim()/customerFilter() into a fatal.
+$search    = trim(is_scalar($_GET['q']      ?? '') ? (string)$_GET['q']      : '');
+$group     = trim(is_scalar($_GET['group']  ?? '') ? (string)$_GET['group']  : '');
+$status    = is_scalar($_GET['status'] ?? '1') ? (string)$_GET['status'] : '1';
 $page      = max(1, (int)($_GET['page'] ?? 1));
 $perPage   = 20;
 $offset    = ($page - 1) * $perPage;
 
-$where  = ['1=1'];
-$params = [];
-
-if ($search) {
-    $where[]  = '(name LIKE ? OR phone LIKE ? OR phone_formatted LIKE ? OR email LIKE ?)';
-    $like     = "%{$search}%";
-    $params   = array_merge($params, [$like, $like, $like, $like]);
-}
-if ($group === '__none__') {
-    $where[] = "(group_name IS NULL OR group_name = '')";
-} elseif ($group) {
-    $where[]  = 'group_name = ?';
-    $params[] = $group;
-}
-if ($status !== '') {
-    $where[]  = 'status = ?';
-    $params[] = (int)$status;
-}
-
-$whereStr = implode(' AND ', $where);
+// Built by the shared helper so the bulk-action API resolves
+// "all matching this filter" to exactly the rows listed here.
+$activeFilters = ['q' => $search, 'group' => $group, 'status' => $status];
+$filter        = customerFilter($activeFilters);
+$whereStr      = $filter['sql'];
+$params        = $filter['params'];
+$canHardDelete = Auth::hasRole('super_admin', 'admin');
 
 $total     = Database::count("SELECT COUNT(*) FROM customers WHERE {$whereStr}", $params);
 $customers = Database::fetchAll(
@@ -69,6 +57,12 @@ require __DIR__ . '/../templates/header.php';
       <p>Manage STK push recipients &mdash; <?= number_format($total) ?> records found</p>
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <?php if ($canHardDelete && $total > 0): ?>
+        <button type="button" class="btn btn-outline-danger" onclick="openBulkDelete('filter')"
+                title="Permanently delete every contact matching the current filter">
+          <i class="fas fa-trash-alt"></i> Delete All Matching (<?= number_format($total) ?>)
+        </button>
+      <?php endif; ?>
       <a href="<?= APP_URL ?>/customers/import.php" class="btn btn-outline-primary">
         <i class="fas fa-file-import"></i> Import CSV
       </a>
@@ -148,7 +142,9 @@ require __DIR__ . '/../templates/header.php';
       <table class="table">
         <thead>
           <tr>
-            <th><input type="checkbox" id="check-all" onchange="document.querySelectorAll('.row-check').forEach(c=>c.checked=this.checked)" style="accent-color:var(--secondary)"/></th>
+            <th style="width:34px">
+              <input type="checkbox" id="check-all" title="Select all on this page" style="accent-color:var(--secondary)"/>
+            </th>
             <th>Customer</th>
             <th>Phone</th>
             <th>Account #</th>
@@ -161,7 +157,11 @@ require __DIR__ . '/../templates/header.php';
         <tbody>
         <?php foreach ($customers as $c): ?>
           <tr>
-            <td><input type="checkbox" class="row-check" value="<?= $c['id'] ?>" style="accent-color:var(--secondary)"/></td>
+            <td>
+              <input type="checkbox" class="row-check" value="<?= $c['id'] ?>"
+                     data-id="<?= $c['id'] ?>" data-status="<?= (int)$c['status'] ?>"
+                     style="accent-color:var(--secondary)"/>
+            </td>
             <td>
               <div class="customer-cell">
                 <div class="customer-avatar"><?= strtoupper(substr($c['name'], 0, 1)) ?></div>
@@ -248,5 +248,266 @@ require __DIR__ . '/../templates/header.php';
     </div>
   <?php endif; ?>
 </div>
+
+<!-- ─── Floating Bulk Action Bar ──────────────────────────── -->
+<div id="bulk-bar" style="display:none;position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:1000;
+     background:#0D2B55;color:#fff;border-radius:14px;padding:10px 18px;
+     box-shadow:0 8px 32px rgba(13,43,85,0.45);align-items:center;gap:12px;flex-wrap:wrap;max-width:94vw">
+  <div style="display:flex;flex-direction:column;gap:2px">
+    <span id="bulk-sel-count" style="font-weight:700;font-size:14px">0 selected</span>
+    <a href="javascript:void(0)" id="bulk-scope-toggle"
+       style="font-size:11px;color:#7DD3FC;text-decoration:underline"></a>
+  </div>
+  <div style="flex:1;min-width:12px"></div>
+  <button id="btn-bulk-deactivate" class="btn btn-sm" style="background:#F59E0B;color:#fff;border:none"
+          onclick="bulkCustomerAction('deactivate')">
+    <i class="fas fa-ban"></i> Deactivate
+  </button>
+  <button id="btn-bulk-activate" class="btn btn-sm" style="background:#00A651;color:#fff;border:none"
+          onclick="bulkCustomerAction('activate')">
+    <i class="fas fa-check"></i> Activate
+  </button>
+  <?php if ($canHardDelete): ?>
+    <button id="btn-bulk-delete" class="btn btn-sm" style="background:#DC2626;color:#fff;border:none"
+            onclick="openBulkDelete()">
+      <i class="fas fa-trash-alt"></i> Delete…
+    </button>
+  <?php endif; ?>
+  <button class="btn btn-sm" style="background:rgba(255,255,255,0.15);color:#fff;border:none"
+          onclick="clearBulkSelection()">
+    <i class="fas fa-times-circle"></i> Clear
+  </button>
+</div>
+
+<?php if ($canHardDelete): ?>
+<!-- ─── Permanent Delete Confirmation ─────────────────────── -->
+<div class="modal-backdrop" id="bulk-delete-modal">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-header">
+      <div class="modal-title" style="color:var(--danger)">
+        <i class="fas fa-triangle-exclamation" style="margin-right:6px"></i>Delete Contacts Permanently
+      </div>
+      <button class="modal-close" onclick="Modal.close('bulk-delete-modal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="alert alert-danger" style="margin-bottom:18px">
+        <i class="fas fa-circle-exclamation"></i>
+        <span>This cannot be undone. <strong id="bd-target">0 contacts</strong> will be erased.</span>
+      </div>
+
+      <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px">
+        Contacts that appear in a campaign cannot be erased without destroying that
+        campaign's record of who was pushed to, so they are handled separately:
+      </p>
+
+      <label style="display:flex;gap:10px;align-items:flex-start;font-size:13px;margin-bottom:18px;cursor:pointer">
+        <input type="checkbox" id="bd-keep-history" checked style="margin-top:3px;accent-color:var(--secondary)"/>
+        <span>
+          <strong>Deactivate contacts with campaign history</strong><br/>
+          <span style="color:var(--text-muted)">Uncheck to leave them untouched instead.</span>
+        </span>
+      </label>
+
+      <div class="form-group" style="margin-bottom:0">
+        <label class="form-label">Type <strong>DELETE</strong> to confirm</label>
+        <input type="text" id="bd-confirm" class="form-control" placeholder="DELETE"
+               autocomplete="off" spellcheck="false"/>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-light" onclick="Modal.close('bulk-delete-modal')">Cancel</button>
+      <button type="button" class="btn btn-danger" id="bd-submit" disabled onclick="confirmBulkDelete()">
+        <i class="fas fa-trash-alt"></i> Delete Permanently
+      </button>
+    </div>
+  </div>
+</div>
+<?php endif; ?>
+
+<script>
+// ─── Bulk contact actions ───────────────────────────────────
+const BULK = {
+  total:    <?= (int)$total ?>,          // rows matching the current filter
+  filters:  <?= json_encode($activeFilters, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>,
+  scope:    'selected',                  // 'selected' = ticked rows | 'filter' = every match
+  deleting: 'selected',                  // scope the open delete modal applies to
+};
+
+function bulkCheckboxes() {
+  return [...document.querySelectorAll('.row-check')];
+}
+function bulkCheckedIds() {
+  return bulkCheckboxes().filter(cb => cb.checked).map(cb => parseInt(cb.dataset.id, 10));
+}
+
+function updateBulkBar() {
+  const bar = document.getElementById('bulk-bar');
+  if (!bar) return;
+
+  const checked = bulkCheckedIds();
+  if (BULK.scope === 'selected' && checked.length === 0) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+
+  const count  = document.getElementById('bulk-sel-count');
+  const toggle = document.getElementById('bulk-scope-toggle');
+
+  if (BULK.scope === 'filter') {
+    count.textContent  = BULK.total.toLocaleString() + ' matching this filter selected';
+    toggle.textContent = 'Use only the rows I ticked';
+    toggle.onclick     = () => setBulkScope('selected');
+    toggle.style.display = '';
+  } else {
+    count.textContent = checked.length.toLocaleString() + ' selected';
+    if (BULK.total > checked.length) {
+      toggle.textContent = 'Select all ' + BULK.total.toLocaleString() + ' matching this filter';
+      toggle.onclick     = () => setBulkScope('filter');
+      toggle.style.display = '';
+    } else {
+      toggle.style.display = 'none';
+    }
+  }
+
+  // Only offer the state change that would actually do something.
+  const rows = BULK.scope === 'filter'
+    ? bulkCheckboxes()
+    : bulkCheckboxes().filter(cb => cb.checked);
+  const hasActive   = BULK.scope === 'filter' ? BULK.filters.status !== '0' : rows.some(cb => cb.dataset.status === '1');
+  const hasInactive = BULK.scope === 'filter' ? BULK.filters.status !== '1' : rows.some(cb => cb.dataset.status === '0');
+
+  const deact = document.getElementById('btn-bulk-deactivate');
+  const act   = document.getElementById('btn-bulk-activate');
+  if (deact) deact.style.display = hasActive   ? '' : 'none';
+  if (act)   act.style.display   = hasInactive ? '' : 'none';
+}
+
+function setBulkScope(scope) {
+  BULK.scope = scope;
+  if (scope === 'filter') {
+    const master = document.getElementById('check-all');
+    bulkCheckboxes().forEach(cb => { cb.checked = true; });
+    if (master) { master.checked = true; master.indeterminate = false; }
+  }
+  updateBulkBar();
+}
+
+function clearBulkSelection() {
+  BULK.scope = 'selected';
+  bulkCheckboxes().forEach(cb => { cb.checked = false; });
+  const master = document.getElementById('check-all');
+  if (master) { master.checked = false; master.indeterminate = false; }
+  updateBulkBar();
+}
+
+(function initBulkCheckboxes() {
+  const master = document.getElementById('check-all');
+  if (master) {
+    master.addEventListener('change', () => {
+      BULK.scope = 'selected';
+      bulkCheckboxes().forEach(cb => { cb.checked = master.checked; });
+      master.indeterminate = false;
+      updateBulkBar();
+    });
+  }
+  bulkCheckboxes().forEach(cb => {
+    cb.addEventListener('change', () => {
+      BULK.scope = 'selected';
+      const all     = bulkCheckboxes();
+      const checked = all.filter(c => c.checked).length;
+      if (master) {
+        master.checked       = checked === all.length && all.length > 0;
+        master.indeterminate = checked > 0 && checked < all.length;
+      }
+      updateBulkBar();
+    });
+  });
+})();
+
+function bulkPayload(action, extra = {}) {
+  const payload = { action, scope: BULK.scope, ...extra };
+  if (BULK.scope === 'filter') payload.filters = BULK.filters;
+  else                         payload.ids     = bulkCheckedIds();
+  return payload;
+}
+
+async function postBulk(payload, buttons) {
+  buttons.forEach(b => { b.disabled = true; });
+  try {
+    const res = await apiFetch((window.APP_URL || '') + '/api/bulk_customer_action.php', payload);
+    if (res.success) {
+      Toast.success(res.message, 'Done');
+      setTimeout(() => location.reload(), 1200);
+      return true;
+    }
+    Toast.error(res.message || 'Action failed.', 'Error');
+  } catch (_) {
+    Toast.error('Network error — nothing was changed.', 'Error');
+  }
+  buttons.forEach(b => { b.disabled = false; });
+  return false;
+}
+
+async function bulkCustomerAction(action) {
+  const verb  = action === 'activate' ? 'Activate' : 'Deactivate';
+  const count = BULK.scope === 'filter' ? BULK.total : bulkCheckedIds().length;
+  if (!count) return;
+  if (!confirm(verb + ' ' + count.toLocaleString() + ' contact(s)?')) return;
+
+  const btn = document.getElementById('btn-bulk-' + action);
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) btn.innerHTML = '<span class="spinner spinner-sm"></span> Working…';
+  const ok = await postBulk(bulkPayload(action), [...document.querySelectorAll('#bulk-bar button')]);
+  if (!ok && btn) btn.innerHTML = orig;
+}
+
+// ─── Permanent delete ───────────────────────────────────────
+function openBulkDelete(scope) {
+  // Called with 'filter' from the page header, with no argument from the bulk bar.
+  if (!document.getElementById('bulk-delete-modal')) {
+    Toast.error('Only an admin can permanently delete contacts.', 'Not permitted');
+    return;
+  }
+  BULK.deleting = scope || BULK.scope;
+
+  const count = BULK.deleting === 'filter' ? BULK.total : bulkCheckedIds().length;
+  if (!count) { Toast.warning('Select at least one contact first.', 'Nothing selected'); return; }
+
+  document.getElementById('bd-target').textContent =
+    count.toLocaleString() + (count === 1 ? ' contact' : ' contacts')
+    + (BULK.deleting === 'filter' ? ' matching the current filter' : '');
+
+  const input  = document.getElementById('bd-confirm');
+  const submit = document.getElementById('bd-submit');
+  input.value     = '';
+  submit.disabled = true;
+  submit.innerHTML = '<i class="fas fa-trash-alt"></i> Delete Permanently';
+  input.oninput = () => { submit.disabled = input.value.trim().toUpperCase() !== 'DELETE'; };
+
+  Modal.open('bulk-delete-modal');
+  setTimeout(() => input.focus(), 150);
+}
+
+async function confirmBulkDelete() {
+  const input  = document.getElementById('bd-confirm');
+  const submit = document.getElementById('bd-submit');
+  if (input.value.trim().toUpperCase() !== 'DELETE') return;
+
+  const payload = {
+    action:       'delete',
+    scope:        BULK.deleting,
+    confirm:      'DELETE',
+    keep_history: document.getElementById('bd-keep-history').checked,
+  };
+  if (BULK.deleting === 'filter') payload.filters = BULK.filters;
+  else                            payload.ids     = bulkCheckedIds();
+
+  submit.innerHTML = '<span class="spinner spinner-sm"></span> Deleting…';
+  const ok = await postBulk(payload, [submit]);
+  if (ok) Modal.close('bulk-delete-modal');
+  else    submit.innerHTML = '<i class="fas fa-trash-alt"></i> Delete Permanently';
+}
+</script>
 
 <?php require __DIR__ . '/../templates/footer.php'; ?>

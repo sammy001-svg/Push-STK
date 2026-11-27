@@ -103,6 +103,80 @@ function statusBadge(string $status): string {
 }
 
 // -------------------------------------------------------
+// Customer filters
+// -------------------------------------------------------
+
+/**
+ * Builds the WHERE clause for the customer list.
+ *
+ * Shared by customers/index.php and api/bulk_customer_action.php so that a
+ * "everything matching this filter" bulk action can never resolve to a
+ * different set of rows than the page the user was looking at.
+ *
+ * $filters keys (all optional):
+ *   q      → free-text match on name / phone / email
+ *   group  → exact group_name, or '__none__' for customers with no group
+ *   status → '1' active, '0' inactive, '' both
+ *
+ * $alias qualifies every column (required when the clause is embedded in a
+ * query that touches another table with overlapping column names, e.g.
+ * transactions.status).
+ *
+ * @return array{sql:string, params:array}
+ */
+function customerFilter(array $filters, string $alias = ''): array {
+    $p = $alias !== '' ? $alias . '.' : '';
+
+    $where  = ['1=1'];
+    $params = [];
+
+    $search = trim((string)($filters['q'] ?? ''));
+    if ($search !== '') {
+        $where[] = "({$p}name LIKE ? OR {$p}phone LIKE ? OR {$p}phone_formatted LIKE ? OR {$p}email LIKE ?)";
+        $like    = "%{$search}%";
+        $params  = array_merge($params, [$like, $like, $like, $like]);
+    }
+
+    $group = trim((string)($filters['group'] ?? ''));
+    if ($group === '__none__') {
+        $where[] = "({$p}group_name IS NULL OR {$p}group_name = '')";
+    } elseif ($group !== '') {
+        $where[]  = "{$p}group_name = ?";
+        $params[] = $group;
+    }
+
+    $status = (string)($filters['status'] ?? '');
+    if ($status !== '') {
+        $where[]  = "{$p}status = ?";
+        $params[] = (int)$status;
+    }
+
+    return ['sql' => implode(' AND ', $where), 'params' => $params];
+}
+
+/**
+ * Human-readable description of a customer filter, for confirmation prompts
+ * and the audit log.
+ */
+function customerFilterLabel(array $filters): string {
+    $bits   = [];
+    $search = trim((string)($filters['q'] ?? ''));
+    $group  = trim((string)($filters['group'] ?? ''));
+    $status = (string)($filters['status'] ?? '');
+
+    if ($search !== '')     $bits[] = "search \"{$search}\"";
+    if ($group === '__none__') {
+        $bits[] = 'no group';
+    } elseif ($group !== '') {
+        $bits[] = "group \"{$group}\"";
+    }
+    if ($status === '1')    $bits[] = 'active only';
+    elseif ($status === '0') $bits[] = 'inactive only';
+
+    return $bits ? implode(', ', $bits) : 'all contacts (no filter)';
+}
+
+// -------------------------------------------------------
 // Dashboard stats
 // -------------------------------------------------------
 
