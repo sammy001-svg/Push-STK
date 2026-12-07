@@ -293,6 +293,35 @@ final class Wallet {
         return $entry;
     }
 
+    /**
+     * Operator adjustment: move money between a player and the house.
+     *
+     * Positive credits the player (goodwill, a correction in their favour,
+     * funding a test account before the till is live); negative takes it
+     * back. It does NOT put cash in the till — a credit posted here is the
+     * house promising its own money, so it widens the gap the solvency
+     * panel reports. That is deliberate: the figure should move.
+     *
+     * The key makes each adjustment unique, so a double-submitted form
+     * posts once.
+     */
+    public static function adjust(int $playerId, int $amountCents,
+                                  string $key, string $memo): array {
+        if ($amountCents === 0) {
+            throw new InvalidArgumentException('An adjustment of zero is not an adjustment.');
+        }
+        return self::post(
+            [
+                ['account' => 'player_cash',  'player_id' => $playerId, 'amount_cents' => $amountCents],
+                // Mirror leg: the house gains what the player does not.
+                ['account' => 'house_adjust', 'amount_cents' => -$amountCents],
+            ],
+            'adjustment', $playerId,
+            $key,
+            mb_substr($memo, 0, 190)
+        );
+    }
+
     // ── Reconciliation ──────────────────────────────────────────────────
 
     /** Rebuild one player's cached balance from the ledger. Returns the drift it fixed. */

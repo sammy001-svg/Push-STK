@@ -272,6 +272,11 @@ class Mpesa {
         return json_decode($response, true);
     }
 
+    /**
+     * A settings row that exists but is blank means "not configured", so it
+     * must return null — '' would satisfy ?? and silently beat the fallback
+     * in the constructor.
+     */
     private function getSetting(string $key): ?string {
         try {
             require_once __DIR__ . '/db.php';
@@ -279,7 +284,8 @@ class Mpesa {
                 "SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1",
                 [$key]
             );
-            return $row ? $row['setting_value'] : null;
+            $v = $row['setting_value'] ?? null;
+            return ($v === null || trim((string)$v) === '') ? null : (string)$v;
         } catch (Throwable) {
             return null;
         }

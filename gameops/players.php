@@ -29,6 +29,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'status' => GameAdmin::setPlayerStatus($pid, (string)($_POST['player_status'] ?? ''),
                                                    Auth::userId(), (string)($_POST['note'] ?? '')),
             'reconcile' => GameAdmin::reconcilePlayer($pid, Auth::userId()),
+            // Moving money by hand is the one action an ordinary admin
+            // cannot do; it is checked here as well as in the markup.
+            'adjust' => Auth::hasRole('super_admin')
+                ? GameAdmin::adjustBalance(
+                      $pid,
+                      (int)round((float)($_POST['amount'] ?? 0) * 100)
+                          * (($_POST['direction'] ?? 'credit') === 'debit' ? -1 : 1),
+                      (string)($_POST['reason'] ?? ''), Auth::userId())
+                : ['success' => false, 'message' => 'Only a super admin can move a balance by hand.'],
             default  => ['success' => false, 'message' => 'Unknown action.'],
         };
         flash($res['success'] ? 'success' : 'error', $res['message']);
@@ -161,6 +170,52 @@ $ksh = fn(?int $c) => number_format((int)$c / 100, 2);
           <span>Self-excluded until <?= e((string)$player['self_excluded_until']) ?>.
             This cannot be lifted early, including by staff. They may still withdraw.</span>
         </div>
+      <?php endif; ?>
+
+      <?php if (Auth::hasRole('super_admin')): ?>
+        <!-- Manual adjustment. Deliberately plain and a little stern: it
+             is the only control here that invents money. -->
+        <form method="POST" action="" style="border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:18px">
+          <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>"/>
+          <input type="hidden" name="action" value="adjust"/>
+          <input type="hidden" name="player_id" value="<?= (int)$player['id'] ?>"/>
+          <div style="font-weight:600;font-size:13px;margin-bottom:4px">
+            <i class="fas fa-scale-unbalanced" style="color:var(--warning)"></i>
+            Adjust balance by hand
+          </div>
+          <p style="font-size:11.5px;color:var(--text-muted);margin:0 0 12px;line-height:1.5">
+            For corrections, goodwill, and funding an account before the M-Pesa till is live.
+            A credit is the house promising its own money &mdash; it does not add cash to the till,
+            so headroom on the dashboard drops by the same amount. Capped at
+            <?= number_format(GameAdmin::MAX_ADJUSTMENT_CENTS / 100) ?> per entry, and logged
+            against your name.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <div class="form-group" style="margin:0;flex:0 0 130px">
+              <label class="form-label" style="font-size:11px">Direction</label>
+              <select name="direction" class="form-select">
+                <option value="credit">Add to balance</option>
+                <option value="debit">Take back</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin:0;flex:0 0 130px">
+              <label class="form-label" style="font-size:11px">Amount (KSh)</label>
+              <input type="number" name="amount" class="form-control" min="1" step="1"
+                     max="<?= (int)(GameAdmin::MAX_ADJUSTMENT_CENTS / 100) ?>" required/>
+            </div>
+            <div class="form-group" style="margin:0;flex:1 1 200px">
+              <label class="form-label" style="font-size:11px">Reason (required)</label>
+              <input type="text" name="reason" class="form-control" maxlength="200" required
+                     placeholder="e.g. funding test account before till is live"/>
+            </div>
+            <button type="submit" class="btn btn-warning"
+                    onclick="return confirm('Change this balance by hand?
+
+This is recorded against your account and cannot be undone except by another adjustment.')">
+              <i class="fas fa-check"></i> Post it
+            </button>
+          </div>
+        </form>
       <?php endif; ?>
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px">

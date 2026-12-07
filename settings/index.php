@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/mpesa.php';
+require_once __DIR__ . '/../config/game.php';
 require_once __DIR__ . '/../includes/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
@@ -23,6 +24,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         logActivity(Auth::userId(), 'settings_update', 'settings', 'Updated M-Pesa settings');
         $success = 'M-Pesa API settings saved.';
+    }
+
+    if ($section === 'game') {
+        // Plain fields: always written, blank included.
+        foreach (['game_till_env', 'game_till_shortcode', 'game_till_initiator',
+                  'game_licence_no', 'game_operator_name'] as $key) {
+            saveSetting($key, trim($_POST[$key] ?? ''), Auth::userId());
+        }
+        // Secrets: a blank box means "leave the stored value alone", so a
+        // secret never has to be retyped and is never echoed back into the
+        // page source. Clearing is explicit.
+        $secrets = ['game_till_consumer_key', 'game_till_consumer_secret',
+                    'game_till_passkey', 'game_till_security_cred'];
+        if (!empty($_POST['game_clear_secrets'])) {
+            foreach ($secrets as $key) saveSetting($key, '', Auth::userId());
+            logActivity(Auth::userId(), 'settings_update', 'settings',
+                        'Cleared Numba Rush till secrets');
+            $success = 'Game till secrets cleared. Deposits and withdrawals are now off.';
+        } else {
+            $changed = [];
+            foreach ($secrets as $key) {
+                $v = trim($_POST[$key] ?? '');
+                if ($v !== '') { saveSetting($key, $v, Auth::userId()); $changed[] = $key; }
+            }
+            logActivity(Auth::userId(), 'settings_update', 'settings',
+                        'Updated Numba Rush settings' . ($changed ? ' (' . count($changed) . ' secret(s))' : ''));
+            $success = 'Numba Rush settings saved.';
+        }
     }
 
     if ($section === 'general') {
@@ -189,6 +218,136 @@ require __DIR__ . '/../templates/header.php';
           <button type="submit" class="btn btn-secondary">
             <i class="fas fa-save"></i> Save M-Pesa Settings
           </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Numba Rush: the game's OWN till, separate from the campaign one -->
+    <div class="card mb-3">
+      <div class="card-header">
+        <div class="card-title"><i class="fas fa-dice"></i> <?= e(GAME_NAME) ?></div>
+        <?php if (game_till_configured()): ?>
+          <span class="badge badge-success">Till live</span>
+        <?php else: ?>
+          <span class="badge badge-warning">Deposits off</span>
+        <?php endif; ?>
+      </div>
+      <div class="card-body">
+        <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 16px;line-height:1.6">
+          A <strong>separate</strong> Daraja app and shortcode from the campaign till above, so
+          player money and campaign money never share a float. Until all four of key, secret,
+          shortcode and passkey are present, the player page loads but top-ups and withdrawals
+          stay switched off.
+        </p>
+
+        <?php
+        // env.php wins over anything saved here, so say so rather than
+        // letting someone edit a field that cannot take effect.
+        $envPinned = array_values(array_filter([
+            'GAME_TILL_CONSUMER_KEY', 'GAME_TILL_CONSUMER_SECRET', 'GAME_TILL_SHORTCODE',
+            'GAME_TILL_PASSKEY', 'GAME_TILL_INITIATOR', 'GAME_TILL_SECURITY_CRED',
+            'GAME_TILL_ENV', 'BCLB_LICENCE_NO', 'GAME_OPERATOR_NAME',
+        ], fn($c) => defined($c) && constant($c) !== ''));
+        ?>
+        <?php if ($envPinned): ?>
+          <div class="alert alert-warning mb-3" style="font-size:12.5px">
+            <i class="fas fa-lock"></i>
+            <span>Set in <code>config/env.php</code>, which takes precedence over this page:
+              <strong><?= e(implode(', ', $envPinned)) ?></strong>.
+              Remove them from that file to manage them here.</span>
+          </div>
+        <?php endif; ?>
+
+        <form method="POST">
+          <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>"/>
+          <input type="hidden" name="section"    value="game"/>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label">Environment</label>
+              <select name="game_till_env" class="form-select">
+                <option value="sandbox"    <?= $s('game_till_env') !== 'production' ? 'selected' : '' ?>>Sandbox (testing)</option>
+                <option value="production" <?= $s('game_till_env') === 'production' ? 'selected' : '' ?>>Production (live)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Game shortcode</label>
+              <input type="text" name="game_till_shortcode" class="form-control"
+                     placeholder="paybill or till for the game"
+                     value="<?= e($s('game_till_shortcode')) ?>"/>
+            </div>
+          </div>
+
+          <?php
+          // Secrets are shown as set / not set, never as values.
+          $secretFields = [
+              'game_till_consumer_key'    => ['Consumer key',    'Daraja app key for the game'],
+              'game_till_consumer_secret' => ['Consumer secret', 'Daraja app secret'],
+              'game_till_passkey'         => ['Lipa Na M-Pesa passkey', 'for the deposit prompt'],
+              'game_till_security_cred'   => ['B2C security credential',
+                                              'base64 of the initiator password encrypted with Safaricom&rsquo;s certificate'],
+          ];
+          foreach ($secretFields as $key => [$label, $hint]):
+            $set = trim($s($key)) !== '';
+          ?>
+            <div class="form-group">
+              <label class="form-label">
+                <?= $label ?>
+                <?php if ($set): ?>
+                  <span class="badge badge-success" style="font-size:10px">stored</span>
+                <?php else: ?>
+                  <span class="badge badge-secondary" style="font-size:10px">not set</span>
+                <?php endif; ?>
+              </label>
+              <input type="password" name="<?= $key ?>" class="form-control"
+                     autocomplete="new-password" value=""
+                     placeholder="<?= $set ? 'leave blank to keep the stored value' : 'paste the value' ?>"/>
+              <div class="form-hint"><?= $hint ?></div>
+            </div>
+          <?php endforeach; ?>
+
+          <div class="form-group">
+            <label class="form-label">B2C initiator username</label>
+            <input type="text" name="game_till_initiator" class="form-control"
+                   placeholder="the API initiator Safaricom gave you"
+                   value="<?= e($s('game_till_initiator')) ?>"/>
+            <div class="form-hint">Needed for withdrawals. Without this and the security
+              credential, a payout is refused rather than attempted.</div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:18px 0"/>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label">BCLB licence number</label>
+              <input type="text" name="game_licence_no" class="form-control"
+                     placeholder="include the prefix as issued"
+                     value="<?= e($s('game_licence_no')) ?>"/>
+              <div class="form-hint">Printed on the player page and in the footer.</div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Licensed operator name</label>
+              <input type="text" name="game_operator_name" class="form-control"
+                     placeholder="the name on the licence"
+                     value="<?= e($s('game_operator_name')) ?>"/>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" name="game_clear_secrets" value="1" style="margin-top:3px"/>
+              <span>Clear the four stored secrets instead of saving.
+                Use this to revoke a compromised credential &mdash; it switches the game till off
+                immediately. Player balances are untouched.</span>
+            </label>
+          </div>
+
+          <button type="submit" class="btn btn-secondary">
+            <i class="fas fa-save"></i> Save <?= e(GAME_NAME) ?> settings
+          </button>
+          <a href="<?= APP_URL ?>/gameops/index.php" class="btn btn-light">
+            <i class="fas fa-arrow-right"></i> Game operations
+          </a>
         </form>
       </div>
     </div>

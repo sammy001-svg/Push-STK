@@ -210,6 +210,76 @@ final class GameAdmin {
     }
 
     /**
+     * Credit or debit a player by hand.
+     *
+     * Two legitimate uses: correcting something that went wrong, and
+     * funding an account before the M-Pesa till is live. Both are real
+     * money as far as the player is concerned, so this is super-admin
+     * only, demands a written reason, and is written to the audit log
+     * and to the player's own event history.
+     *
+     * A credit does NOT add cash to the till. The house is promising its
+     * own money, so headroom on the dashboard falls by the same amount.
+     */
+    public const MAX_ADJUSTMENT_CENTS = 50000000;   // 500,000 per entry
+
+    public static function adjustBalance(int $playerId, int $amountCents,
+                                         string $reason, int $adminId): array {
+        $reason = trim($reason);
+        if ($reason === '') {
+            return ['success' => false, 'message' => 'Write down why. This one is not optional.'];
+        }
+        if ($amountCents === 0) {
+            return ['success' => false, 'message' => 'Enter an amount to add or take back.'];
+        }
+        if (abs($amountCents) > self::MAX_ADJUSTMENT_CENTS) {
+            return ['success' => false,
+                    'message' => 'Single adjustments are capped at KSh '
+                               . number_format(self::MAX_ADJUSTMENT_CENTS / 100)
+                               . '. Split it, or fix the cap in GameAdmin.'];
+        }
+
+        $p = Database::fetchOne("SELECT id, msisdn FROM game_players WHERE id = ?", [$playerId]);
+        if (!$p) return ['success' => false, 'message' => 'No such player.'];
+
+        // Taking money back must not push the balance below zero, and must
+        // not reach into funds already held for a withdrawal in flight.
+        if ($amountCents < 0) {
+            $spare = Wallet::available($playerId);
+            if ($spare < -$amountCents) {
+                return ['success' => false,
+                        'message' => 'They only have ' . number_format($spare / 100, 2)
+                                   . ' not already held. Reduce the amount.'];
+            }
+        }
+
+        Database::beginTransaction();
+        try {
+            $entry = Wallet::adjust(
+                $playerId, $amountCents,
+                'adjust:' . $playerId . ':' . $adminId . ':' . bin2hex(random_bytes(8)),
+                ($amountCents > 0 ? 'Credit' : 'Debit') . ' by admin ' . $adminId . ': ' . $reason
+            );
+            Database::commit();
+        } catch (Throwable $e) {
+            Database::rollback();
+            error_log("adjustBalance {$playerId}: " . $e->getMessage());
+            return ['success' => false, 'message' => 'That did not post. Nothing was changed.'];
+        }
+
+        logActivity($adminId, 'game_balance_adjusted', 'game',
+            "player={$playerId} amount={$amountCents} reason=" . mb_substr($reason, 0, 160));
+        Player::event($playerId, $amountCents > 0 ? 'credited' : 'debited',
+            "amount={$amountCents} by_admin={$adminId}");
+
+        return ['success' => true,
+                'message' => ($amountCents > 0 ? 'Credited ' : 'Took back ')
+                           . number_format(abs($amountCents) / 100, 2)
+                           . '. New balance ' . number_format(Wallet::balance($playerId) / 100, 2)
+                           . '. House money, not till cash.'];
+    }
+
+    /**
      * Rebuild one player's cached balance from the ledger.
      *
      * The ledger is the record; game_wallets is only a cache of it, kept

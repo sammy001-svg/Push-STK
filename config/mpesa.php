@@ -1,33 +1,51 @@
 <?php
 /**
- * M-Pesa Daraja API Configuration
- * Update these values with your Safaricom Daraja credentials.
- * Get credentials at: https://developer.safaricom.co.ke
+ * M-Pesa Daraja defaults for the campaign (bulk STK) till.
+ *
+ * NO SECRETS IN THIS FILE. It is tracked in git, and anything written
+ * here is public the moment the repository is.
+ *
+ * Credentials come from one of two places, both outside git:
+ *   1. config/env.php  — a define() per value, gitignored
+ *   2. the settings table — editable at Settings in the admin UI
+ *
+ * The runtime prefers the settings table and falls back to whatever
+ * env.php defined (see Mpesa::__construct, BulkDispatcher::runBatch and
+ * api/launch_check.php). The constants below exist only so those
+ * fallbacks resolve to something; empty means "not configured", and the
+ * API call then fails with a clear message rather than sending with a
+ * half-set credential.
+ *
+ * Get credentials at https://developer.safaricom.co.ke
  */
 
-// Environment: 'sandbox' or 'production'
-define('MPESA_ENV', 'production');
+// ── Credentials: env.php wins, otherwise empty ───────────────
+// Each is guarded, so config/env.php (loaded first by database.php) sets
+// the real value and these are skipped.
+if (!defined('MPESA_ENV'))             define('MPESA_ENV',             'sandbox');
+if (!defined('MPESA_CONSUMER_KEY'))    define('MPESA_CONSUMER_KEY',    '');
+if (!defined('MPESA_CONSUMER_SECRET')) define('MPESA_CONSUMER_SECRET', '');
+if (!defined('MPESA_SHORTCODE'))       define('MPESA_SHORTCODE',       '');
+if (!defined('MPESA_PASSKEY'))         define('MPESA_PASSKEY',         '');
 
-// Daraja API Credentials
-define('MPESA_CONSUMER_KEY',    '9lyGcbSASaXP7i056BMsQyba79NKne99GJ8MkULG29Gjpl3L');
-define('MPESA_CONSUMER_SECRET', 'GTzfjwZeTk3CP63AXcAsfUJx0uBtPYjTn4gE3YxVf6e9K9CvX6c7izGCEgL6I6H8');
+/** True when a campaign STK push could actually be sent. */
+function mpesa_configured(): bool {
+    foreach ([MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY] as $v) {
+        if (trim((string)$v) === '') return false;
+    }
+    return true;
+}
 
-// Business Short Code (Paybill or Till Number)
-define('MPESA_SHORTCODE', '4321679');
+// ── Callback URLs — must be publicly reachable over HTTPS ────
+if (!defined('MPESA_CALLBACK_URL')) define('MPESA_CALLBACK_URL', APP_URL . '/api/callback.php');
+if (!defined('MPESA_TIMEOUT_URL'))  define('MPESA_TIMEOUT_URL',  APP_URL . '/api/timeout.php');
 
-// Lipa Na M-Pesa Online Passkey
-define('MPESA_PASSKEY', '1d477a8bb88ef74f2d5af2238819e64426e290520bb8101484383aee856b5919');
+// ── Bulk processing settings ─────────────────────────────────
+if (!defined('BATCH_SIZE'))  define('BATCH_SIZE',   20);   // STK pushes per batch (parallel, max 50)
+if (!defined('BATCH_DELAY')) define('BATCH_DELAY',  250);  // ms pause between batches (client-side)
+if (!defined('MAX_RETRIES')) define('MAX_RETRIES',  2);    // retry failed pushes
+if (!defined('STK_TIMEOUT')) define('STK_TIMEOUT',  180);  // seconds to wait for a callback
 
-// Callback URLs - must be publicly accessible HTTPS endpoints
-define('MPESA_CALLBACK_URL', APP_URL . '/api/callback.php');
-define('MPESA_TIMEOUT_URL',  APP_URL . '/api/timeout.php');
-
-// Bulk processing settings
-define('BATCH_SIZE',   20);   // STK pushes per batch (sent in parallel, max 50)
-define('BATCH_DELAY',  250);  // ms pause between batches (client-side)
-define('MAX_RETRIES',  2);    // Retry failed pushes
-define('STK_TIMEOUT',  180);  // Seconds to wait for callback before marking as failed
-
-// Daraja Base URLs
-define('MPESA_SANDBOX_URL',    'https://sandbox.safaricom.co.ke');
-define('MPESA_PRODUCTION_URL', 'https://api.safaricom.co.ke');
+// ── Daraja base URLs ────────────────────────────────────────
+if (!defined('MPESA_SANDBOX_URL'))    define('MPESA_SANDBOX_URL',    'https://sandbox.safaricom.co.ke');
+if (!defined('MPESA_PRODUCTION_URL')) define('MPESA_PRODUCTION_URL', 'https://api.safaricom.co.ke');

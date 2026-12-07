@@ -68,6 +68,26 @@ if ($action === 'current') {
     ]);
 }
 
+// History: a read of the player's own rounds, so GET is fine.
+if ($action === 'history') {
+    $limit  = max(1, min(50, (int)($in['limit']  ?? ($_GET['limit']  ?? 20))));
+    $offset = max(0,         (int)($in['offset'] ?? ($_GET['offset'] ?? 0)));
+    gameOut([
+        'success' => true,
+        'rounds'  => Database::fetchAll(
+            "SELECT id, tier_id, stake_cents, prize_cents, hits, won,
+                    wht_cents, net_payout_cents, odds_one_in, status,
+                    server_seed_hash, server_seed, nonce, client_seed, tolerance,
+                    created_at, settled_at
+               FROM game_rounds
+              WHERE player_id = ? AND status <> 'open'
+              ORDER BY id DESC
+              LIMIT {$limit} OFFSET {$offset}",
+            [$pid]
+        ),
+    ]);
+}
+
 gameRequirePost();
 
 switch ($action) {
@@ -114,23 +134,6 @@ switch ($action) {
         gameOut(['success' => true, 'result' => $res]);
     }
 
-    // ── History ─────────────────────────────────────────────────────────
-    case 'history': {
-        $limit  = max(1, min(50, (int)($in['limit'] ?? 20)));
-        $offset = max(0, (int)($in['offset'] ?? 0));
-        $rows = Database::fetchAll(
-            "SELECT id, tier_id, stake_cents, prize_cents, hits, won,
-                    wht_cents, net_payout_cents, odds_one_in, status,
-                    server_seed_hash, server_seed, nonce, client_seed, tolerance,
-                    created_at, settled_at
-               FROM game_rounds
-              WHERE player_id = ? AND status <> 'open'
-              ORDER BY id DESC
-              LIMIT {$limit} OFFSET {$offset}",
-            [$pid]
-        );
-        gameOut(['success' => true, 'rounds' => $rows]);
-    }
 }
 
 gameFail('Unknown action.', 'unknown_action', 400);

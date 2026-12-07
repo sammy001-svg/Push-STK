@@ -17,9 +17,31 @@ if (is_file(__DIR__ . '/env.php')) {
 }
 
 // ── Game identity (shown to players; BCLB requires the licence on-page) ──
-define('GAME_NAME',        'Numba Rush');
-define('GAME_LICENCE_NO',  getenv('BCLB_LICENCE_NO') ?: (defined('BCLB_LICENCE_NO') ? BCLB_LICENCE_NO : ''));
-define('GAME_OPERATOR',    defined('GAME_OPERATOR_NAME') ? GAME_OPERATOR_NAME : '');
+/**
+ * Resolution order for the two display fields: environment variable,
+ * then env.php constant, then the settings table (Settings -> Numba Rush),
+ * then empty. The DB is consulted last and lazily, so a page that loads
+ * this file without a database still works.
+ */
+function game_identity(string $envKey, string $settingKey): string {
+    $v = getenv($envKey);
+    if (is_string($v) && $v !== '') return $v;
+    if (defined($envKey) && constant($envKey) !== '') return (string)constant($envKey);
+    try {
+        require_once __DIR__ . '/../includes/db.php';
+        $row = Database::fetchOne(
+            "SELECT setting_value FROM settings WHERE setting_key = ? LIMIT 1", [$settingKey]
+        );
+        if ($row && trim((string)($row['setting_value'] ?? '')) !== '') {
+            return trim((string)$row['setting_value']);
+        }
+    } catch (Throwable) { /* no database yet; fall through */ }
+    return '';
+}
+
+define('GAME_NAME',       'Numba Rush');
+define('GAME_LICENCE_NO', game_identity('BCLB_LICENCE_NO',    'game_licence_no'));
+define('GAME_OPERATOR',   game_identity('GAME_OPERATOR_NAME', 'game_operator_name'));
 
 // ── Draw mechanics ──────────────────────────────────────────────────────
 // The counter sweeps this inclusive range. 20..2000 == 1981 distinct values.
