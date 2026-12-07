@@ -28,6 +28,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                           (string)($_POST['kyc_reference'] ?? ''), Auth::userId()),
             'status' => GameAdmin::setPlayerStatus($pid, (string)($_POST['player_status'] ?? ''),
                                                    Auth::userId(), (string)($_POST['note'] ?? '')),
+            'reconcile' => GameAdmin::reconcilePlayer($pid, Auth::userId()),
             default  => ['success' => false, 'message' => 'Unknown action.'],
         };
         flash($res['success'] ? 'success' : 'error', $res['message']);
@@ -38,14 +39,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     redirect(APP_URL . '/gameops/players.php' . ($pid ? '?id=' . $pid : ''));
 }
 
-$q    = trim(is_scalar($_GET['q'] ?? '') ? (string)$_GET['q'] : '');
+// Read the key once: testing $_GET['q'] and then casting $_GET['q']
+// warns on every request that omits it.
+$qRaw = $_GET['q'] ?? '';
+$q    = trim(is_scalar($qRaw) ? (string)$qRaw : '');
 $view = (int)($_GET['id'] ?? 0);
 
 // ── One player in detail ────────────────────────────────────────────────
 $player = null; $statement = []; $rounds = [];
+$cashCents = $heldCents = $ledgerCents = 0;
 if ($view > 0) {
     $player = Database::fetchOne("SELECT * FROM game_players WHERE id = ?", [$view]);
     if ($player) {
+        // The ledger is the record; the wallet row is a cache of it. Showing
+        // both side by side is the point — if they differ, say so loudly.
+        $cashCents   = Wallet::balance($view);
+        $heldCents   = Wallet::locked($view);
+        $ledgerCents = Wallet::ledgerBalance($view);
         $statement = Wallet::statement($view, 30);
         $rounds    = Database::fetchAll(
             "SELECT id, tier_id, stake_cents, prize_cents, hits, won, status, settled_at
@@ -109,17 +119,16 @@ $ksh = fn(?int $c) => number_format((int)$c / 100, 2);
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin-bottom:20px">
         <div>
           <div style="font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)">Balance</div>
-          <div style="font-family:monospace;font-size:18px;font-weight:700"><?= $ksh((int)$player['balance_cents'] ?? 0) ?></div>
+          <div style="font-family:monospace;font-size:18px;font-weight:700"><?= $ksh($cashCents) ?></div>
         </div>
         <div>
           <div style="font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)">Held</div>
-          <div style="font-family:monospace;font-size:18px;font-weight:700"><?= $ksh(Wallet::locked((int)$player['id'])) ?></div>
+          <div style="font-family:monospace;font-size:18px;font-weight:700"><?= $ksh($heldCents) ?></div>
         </div>
         <div>
           <div style="font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)">Ledger says</div>
-          <?php $lb = Wallet::ledgerBalance((int)$player['id']); $cb = Wallet::balance((int)$player['id']); ?>
-          <div style="font-family:monospace;font-size:18px;font-weight:700;color:<?= $lb === $cb ? 'var(--success)' : 'var(--danger)' ?>">
-            <?= $ksh($lb) ?>
+          <div style="font-family:monospace;font-size:18px;font-weight:700;color:<?= $ledgerCents === $cashCents ? 'var(--success)' : 'var(--danger)' ?>">
+            <?= $ksh($ledgerCents) ?>
           </div>
         </div>
         <div>
@@ -132,6 +141,19 @@ $ksh = fn(?int $c) => number_format((int)$c / 100, 2);
           </div>
         </div>
       </div>
+
+      <?php if ($ledgerCents !== $cashCents): ?>
+        <form method="POST" action="" class="alert alert-danger" style="margin-bottom:18px;align-items:center">
+          <input type="hidden" name="csrf_token" value="<?= csrfToken() ?>"/>
+          <input type="hidden" name="action" value="reconcile"/>
+          <input type="hidden" name="player_id" value="<?= (int)$player['id'] ?>"/>
+          <i class="fas fa-circle-exclamation"></i>
+          <span style="flex:1">The cached balance disagrees with the ledger by
+            <strong><?= $ksh($ledgerCents - $cashCents) ?></strong>. The ledger is right.
+            Rebuilding the cache is safe and posts no entries.</span>
+          <button type="submit" class="btn btn-danger btn-sm"><i class="fas fa-rotate"></i> Rebuild cache</button>
+        </form>
+      <?php endif; ?>
 
       <?php if (!empty($player['self_excluded_until']) && strtotime((string)$player['self_excluded_until']) > time()): ?>
         <div class="alert alert-warning" style="margin-bottom:18px">

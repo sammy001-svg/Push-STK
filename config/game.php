@@ -104,6 +104,27 @@ function game_till(string $key): string {
     return '';
 }
 
+/**
+ * Shared secret for api/game/cron.php.
+ *
+ * The cron endpoint voids rounds and refunds stakes, so it writes money
+ * movements. Set GAME_CRON_TOKEN in config/env.php (or game_cron_token in
+ * settings) and pass it as ?token=. With no token set the endpoint only
+ * answers to a request from the machine it runs on, which keeps a fresh
+ * install from exposing it before anybody has configured anything.
+ */
+function game_cron_token(): string {
+    if (defined('GAME_CRON_TOKEN') && GAME_CRON_TOKEN !== '') return (string)GAME_CRON_TOKEN;
+    try {
+        require_once __DIR__ . '/../includes/db.php';
+        $row = Database::fetchOne(
+            "SELECT setting_value FROM settings WHERE setting_key = 'game_cron_token' LIMIT 1"
+        );
+        if ($row && ($row['setting_value'] ?? '') !== '') return (string)$row['setting_value'];
+    } catch (Throwable) { /* fall through */ }
+    return '';
+}
+
 function game_till_configured(): bool {
     foreach (['consumer_key', 'consumer_secret', 'shortcode', 'passkey'] as $k) {
         if (game_till($k) === '') return false;

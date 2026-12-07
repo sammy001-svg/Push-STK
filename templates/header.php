@@ -10,6 +10,19 @@ function isActive(string $page, string $dir = ''): string {
     return '';
 }
 
+// Game section. Hidden entirely where the game schema has not been
+// installed, so this template still works on a campaigns-only deployment.
+$gameReviews = null;
+if (Auth::hasRole('super_admin', 'admin')) {
+    try {
+        $gameReviews = (int)(Database::fetchOne(
+            "SELECT COUNT(*) AS c FROM game_withdrawals WHERE status = 'review'"
+        )['c'] ?? 0);
+    } catch (Throwable) {
+        $gameReviews = null;
+    }
+}
+
 $pageTitle    = $pageTitle ?? 'Dashboard';
 $pageSubtitle = $pageSubtitle ?? '';
 $flashData    = getFlash();
@@ -121,6 +134,32 @@ $flashData    = getFlash();
         Transactions
       </a>
     </div>
+
+    <?php if ($gameReviews !== null): ?>
+    <div class="nav-section-title">Game</div>
+
+    <div class="nav-item">
+      <a href="<?= APP_URL ?>/gameops/index.php" class="nav-link<?= isActive('index','gameops') ?>">
+        <span class="nav-icon"><i class="fas fa-dice"></i></span>
+        Game Operations
+      </a>
+    </div>
+    <div class="nav-item">
+      <a href="<?= APP_URL ?>/gameops/withdrawals.php" class="nav-link<?= isActive('withdrawals','gameops') ?>">
+        <span class="nav-icon"><i class="fas fa-money-bill-transfer"></i></span>
+        Withdrawals
+        <?php if ($gameReviews > 0): ?>
+          <span class="badge badge-warning" style="margin-left:auto;font-size:10px"><?= $gameReviews ?></span>
+        <?php endif; ?>
+      </a>
+    </div>
+    <div class="nav-item">
+      <a href="<?= APP_URL ?>/gameops/players.php" class="nav-link<?= isActive('players','gameops') ?>">
+        <span class="nav-icon"><i class="fas fa-user-shield"></i></span>
+        Game Players
+      </a>
+    </div>
+    <?php endif; ?>
 
     <div class="nav-section-title">System</div>
 

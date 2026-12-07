@@ -19,11 +19,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
     redirect(APP_URL . '/customers/index.php');
 }
 
-// Search / filter — scalar casts keep an array in the query string
-// (?q[]=x) from turning trim()/customerFilter() into a fatal.
-$search    = trim(is_scalar($_GET['q']      ?? '') ? (string)$_GET['q']      : '');
-$group     = trim(is_scalar($_GET['group']  ?? '') ? (string)$_GET['group']  : '');
-$status    = is_scalar($_GET['status'] ?? '1') ? (string)$_GET['status'] : '1';
+// Search / filter. An array in the query string (?q[]=x) would turn
+// trim()/customerFilter() into a fatal, so anything non-scalar becomes
+// the default. Read each key once into a local: testing $_GET['q'] and
+// then casting $_GET['q'] warns on every request that omits it.
+$qstr = function (string $key, string $default = '') {
+    $raw = $_GET[$key] ?? $default;
+    return is_scalar($raw) ? (string)$raw : $default;
+};
+$search    = trim($qstr('q'));
+$group     = trim($qstr('group'));
+$status    = $qstr('status', '1');
 $page      = max(1, (int)($_GET['page'] ?? 1));
 $perPage   = 20;
 $offset    = ($page - 1) * $perPage;

@@ -204,6 +204,36 @@ final class GameAdmin {
         return ['success' => true, 'message' => 'Player is now ' . $status . '.'];
     }
 
+    /**
+     * Rebuild one player's cached balance from the ledger.
+     *
+     * The ledger is the record; game_wallets is only a cache of it, kept
+     * so the player page does not sum thousands of rows on every load. If
+     * the two ever disagree the cache is what is wrong, so this overwrites
+     * the cache and never the ledger. Held funds are left alone — a hold
+     * belongs to a withdrawal in flight, not to the ledger.
+     */
+    public static function reconcilePlayer(int $playerId, int $adminId): array {
+        $p = Database::fetchOne("SELECT id FROM game_players WHERE id = ?", [$playerId]);
+        if (!$p) return ['success' => false, 'message' => 'No such player.'];
+
+        // reconcile() returns the drift it corrected, not the new balance.
+        $before = Wallet::balance($playerId);
+        $drift  = Wallet::reconcile($playerId);
+        if ($drift === 0) {
+            return ['success' => true, 'message' => 'Already agreed with the ledger. Nothing changed.'];
+        }
+        $after = $before + $drift;
+
+        logActivity($adminId, 'game_wallet_reconciled', 'game',
+                    "player={$playerId} before={$before} after={$after} drift={$drift}");
+        Player::event($playerId, 'wallet_reconciled', "before={$before} after={$after} by_admin={$adminId}");
+
+        return ['success' => true,
+                'message' => 'Cached balance rebuilt from the ledger: '
+                           . number_format($before / 100, 2) . ' → ' . number_format($after / 100, 2) . '.'];
+    }
+
     // ── Operator figures ────────────────────────────────────────────────
 
     /**
