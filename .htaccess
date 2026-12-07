@@ -8,6 +8,15 @@ ServerSignature Off
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 </IfModule>
 
+# ── Domain root opens the player landing page (Numba Rush) ────
+# Only the bare "/" is redirected. The admin login stays reachable at
+# /index.php (logout and requireLogin() already redirect there by name).
+# %{REQUEST_URI} keeps this working when installed in a subfolder.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^$ %{REQUEST_URI}game/ [R=302,L]
+</IfModule>
+
 # ── Block direct access to back-end directories ───────────────
 <IfModule mod_rewrite.c>
   RewriteEngine On
