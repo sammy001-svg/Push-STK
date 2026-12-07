@@ -74,6 +74,11 @@ final class GameAdmin {
                 Database::rollback();
                 error_log("approveWithdrawal unlock {$wid}: " . $e->getMessage());
             }
+            // The approve was already logged; without this the audit trail
+            // shows a send with no outcome.
+            logActivity($adminId, 'game_withdrawal_send_failed', 'game',
+                "withdrawal={$wid} player={$pid} amount={$amount} reason="
+                . mb_substr((string)$res['message'], 0, 160));
             Player::event($pid, 'withdraw_failed', "withdrawal={$wid} admin={$adminId}");
             return ['success' => false, 'message' => 'M-Pesa refused it: ' . $res['message']
                                                    . ' The hold has been released.'];
