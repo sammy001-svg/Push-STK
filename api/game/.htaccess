@@ -1,0 +1,9 @@
+# Player API endpoints are public by design; the callbacks must be
+# reachable by Safaricom. Only block anything that is not a PHP endpoint.
+<FilesMatch "\.(sql|md|log|bak|ini)$">
+  Require all denied
+</FilesMatch>
+# _bootstrap.php is an include, never a request target.
+<Files "_bootstrap.php">
+  Require all denied
+</Files>
